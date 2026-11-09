@@ -526,7 +526,7 @@ class EMUPROLogReader:
         end = pos + data[pos:].index(0)
         return end + 1, data[pos:end].decode('utf-8')
 
-    def decode_comp_field(self, fields, data, pos, parent):
+    def decode_comp_field(self, fields, data, pos, parent, prefix):
         orig_pos = pos
         has_repeat = False
         has_type = False
@@ -622,7 +622,7 @@ class EMUPROLogReader:
             pos, human_name = self.decode_string(data, pos)
         else:
             human_name = internal_name
-        human_name = human_name or 'Value'
+        human_name = prefix + (human_name or 'Value')
         if has_struct:
             assert r is None
             for i in t.fields:
@@ -735,14 +735,14 @@ class EMUPROLogReader:
                 print(s.name)
             s.fields = []
             for n in range(s.num_fields):
-                pos = self.decode_comp_field(s.fields, data, pos, s)
+                pos = self.decode_comp_field(s.fields, data, pos, s, '')
 
         fields = []
         for s in self.sections:
             if self.print_all:
                 print(s.name)
             for n in range(s.num_fields):
-                pos = self.decode_comp_field(fields, data, pos, s)
+                pos = self.decode_comp_field(fields, data, pos, s, s.name + ' ')
 
         if self.print_all:
             print('%d fields, %d bytes' % (len(fields), sum(struct.Struct(f.dtype).size
@@ -1015,6 +1015,7 @@ class EMUPROLogReader:
         ltdec = struct.Struct('>HxxxxI')
         next_update = 8 << 20
         decoder_lens = [12 + sum(d.nbytesadv for d in dlist) for dlist in self.decoders]
+        nrows = 0
         while pos + 8 < len(data):
             if data[pos] != 0xed:
                 # Did the user change a custom variable/desc/config?
@@ -1050,6 +1051,8 @@ class EMUPROLogReader:
                       pos+l-p)
             adv = (l+7) & -8
             pos += adv
+            nrows += 1
+        print('Average tick: %dus' % (timestamp_us // nrows))
 
     def extract_field_data(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as worker:
