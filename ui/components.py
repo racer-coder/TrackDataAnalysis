@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import widgets
+from . import channel_report
 from . import histogram
 from . import liftcoast
 from . import sector_table
@@ -25,9 +25,11 @@ from . import scatter
 from . import table_builder
 from . import timedist
 from . import video
+from . import widgets
 
 class ComponentManager(QWidget):
     factory = {
+        'channel_report': channel_report.ChannelReport,
         'histogram': histogram.Histogram,
         'liftcoast': liftcoast.LiftCoast,
         'scatter': scatter.Scatter,
@@ -49,6 +51,8 @@ class ComponentManager(QWidget):
             self.graphMaker(timedist.TimeDist, False))
         addMenu.addAction('Histogram').triggered.connect(self.graphMaker(histogram.Histogram))
         addMenu.addAction('XY Scatter').triggered.connect(self.graphMaker(scatter.Scatter))
+        addMenu.addAction('Channel Report').triggered.connect(
+            self.graphMaker(channel_report.ChannelReport))
         addMenu.addAction('Sector Table').triggered.connect(
             self.graphMaker(sector_table.SectorTable))
         addMenu.addAction('Video').triggered.connect(self.graphMaker(video.Video))

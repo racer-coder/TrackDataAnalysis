@@ -23,10 +23,10 @@ class ChannelReport(QWidget):
 
     COLUMNS = ['Channel', 'Units', 'Min', 'Max', 'Avg', 'Range']
 
-    def __init__(self, data_view, st=None):
+    def __init__(self, data_view, state=None):
         super().__init__()
         self.data_view = data_view
-        self.channel_list = list(st['channels']) if st and 'channels' in st else []
+        self.channel_list = list(state['channels']) if state and 'channels' in state else []
         self.setMinimumSize(200, 100)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
 
@@ -88,7 +88,7 @@ class ChannelReport(QWidget):
         rows = []
         for ch in self.channel_list:
             try:
-                cd = dv.ref_lap.get_channel_data(ch, None, dv.maths)
+                cd = dv.get_channel_data(dv.ref_lap, ch)
             except Exception:
                 continue
             if cd is None or not hasattr(cd, 'values') or len(cd.values) == 0:
