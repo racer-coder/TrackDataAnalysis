@@ -19,9 +19,9 @@ from . import state
 
 
 class ChannelReport(QWidget):
-    """Component showing a table of channel statistics (min, max, avg, range)."""
+    """Component showing a table of channel statistics (min, max, range)."""
 
-    COLUMNS = ['Channel', 'Units', 'Min', 'Max', 'Avg', 'Range']
+    COLUMNS = ['Lap', 'Channel', 'Units', 'Min', 'Max', 'Range']
 
     def __init__(self, data_view, state=None):
         super().__init__()
@@ -94,26 +94,23 @@ class ChannelReport(QWidget):
             if cd is None or not hasattr(cd, 'values') or len(cd.values) == 0:
                 continue
 
-            values = cd.values[np.isfinite(cd.values)]
-            if len(values) == 0:
-                continue
+            divisions = np.searchsorted(cd.timecodes,
+                                        [l.start.time for l in dv.ref_lap.log.laps])
 
             units = cd.units if cd.units else ''
-            vmin = float(np.min(values))
-            vmax = float(np.max(values))
-            vavg = float(np.mean(values))
+            vmin = np.minimum.reduceat(cd.values, divisions)
+            vmax = np.maximum.reduceat(cd.values, divisions)
             vrange = vmax - vmin
 
             dec = cd.dec_pts if hasattr(cd, 'dec_pts') else 2
             fmt = f'{{:.{dec}f}}'
 
-            rows.append((ch, units,
-                         fmt.format(vmin), fmt.format(vmax),
-                         fmt.format(vavg), fmt.format(vrange)))
+            for l, vals in zip(dv.ref_lap.log.laps, zip(vmin, vmax, vrange)):
+                rows.append(('%s' % l.num, ch, units) + tuple(fmt.format(v) for v in vals))
 
         self.table.setRowCount(len(rows))
-        for r, (ch, units, smin, smax, savg, srange) in enumerate(rows):
-            for c, text in enumerate([ch, units, smin, smax, savg, srange]):
+        for r, vals in enumerate(rows):
+            for c, text in enumerate(vals):
                 item = QTableWidgetItem(text)
                 item.setTextAlignment(
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
