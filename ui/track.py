@@ -105,6 +105,165 @@ def save_track(track):
                                      dict_factory=lambda x: {a:b for a, b in x if a[0] != '_'}),
                   f, indent=4)
 
+# Corner detection tuning
+SMOOTH_SIGMA = 12 # meters, gaussian smoothing applied to the GPS path
+CORNER_PEAK_G = 0.35 # a corner must exceed this lateral acceleration somewhere ...
+CORNER_EDGE_G = 0.2 # ... and stay above this throughout
+# Corners start and end at this fraction of their own peak lateral acceleration.  A corner
+# is also split in two if it dips below this for at least MIN_STRAIGHT in the middle.
+CORNER_TRIM = 0.4
+MIN_STRAIGHT = 30 # meters, shorter gaps between corners are absorbed by the corners
+MAX_CLOSE_DIST = 20 # meters, max distance between start and end of a lap for a closed circuit
+
+def lateral_g(lat, lon, speed, step, closed):
+    """Lateral acceleration (in g, positive = right) for evenly spaced samples along a lap.
+
+    step is the sample spacing in meters.  The last sample is the end of
+    the lap, so for closed circuits it is the same place as the first.
+    The result omits that last sample."""
+    # flat earth approximation is plenty accurate for the size of a race track
+    x = np.radians(lon - lon[0]) * 6371000 * np.cos(np.radians(lat[0]))
+    y = np.radians(lat - lat[0]) * 6371000
+
+    # Interpolated GPS data has all of its heading change at the
+    # original GPS samples, so smooth before taking any derivatives.
+    radius = int(np.ceil(4 * SMOOTH_SIGMA / step))
+    kernel = np.exp(-0.5 * np.square(np.arange(-radius, radius + 1) * step / SMOOTH_SIGMA))
+    kernel /= np.sum(kernel)
+    extra = 2 # keep the edge effects of np.gradient out of the result
+
+    def smooth(v):
+        if closed:
+            v = v - (v[-1] - v[0]) * np.linspace(0, 1, num=len(v)) # close the loop
+            v = np.pad(v[:-1], radius + extra, mode='wrap')
+        else:
+            v = np.pad(v[:-1], radius + extra, mode='reflect', reflect_type='odd')
+        return np.convolve(v, kernel, 'valid')
+
+    dx = np.gradient(smooth(x), step)
+    dy = np.gradient(smooth(y), step)
+    ddx = np.gradient(dx, step)
+    ddy = np.gradient(dy, step)
+    curvature = (dy * ddx - dx * ddy) / np.maximum(dx * dx + dy * dy, 1e-6) ** 1.5
+    return curvature[extra:-extra] * np.square(speed[:-1]) / 9.80665
+
+def median_lateral_g(logref, lat_ch, lon_ch, speed_ch, num, closed):
+    """Median lateral acceleration of all representative laps, at num evenly spaced
+    points (including both ends of the lap).  Returns None if there is no usable data."""
+    best = logref.best_lap
+    laps = logref.laps[1:-1] # ignore in/out laps
+    lap_len = np.median([lap.end.dist - lap.start.dist for lap in laps])
+    results = []
+    for lap in laps:
+        length = lap.end.dist - lap.start.dist
+        if lap is not best and (lap.duration() > best.duration() * 1.1
+                                or abs(length - lap_len) > lap_len * 0.03):
+            continue
+        dist = np.linspace(lap.start.dist, lap.end.dist, num=num)
+        lat, lon, speed = [ch.interp_many(dist, mode_time=False)
+                           for ch in (lat_ch, lon_ch, speed_ch)]
+        if closed and np.linalg.norm(np.array(gps.lla2ecef(lat[0], lon[0], 0.)) -
+                                     np.array(gps.lla2ecef(lat[-1], lon[-1], 0.))
+                                     ) >= MAX_CLOSE_DIST:
+            continue
+        lat_g = lateral_g(lat, lon, speed, length / (num - 1), closed)
+        if np.all(np.isfinite(lat_g)):
+            results.append(lat_g)
+    return np.median(results, axis=0) if results else None
+
+def trim_and_split(section, step):
+    """Returns an ordered list of (start, end) for the corners in section.
+
+    section is the lateral acceleration for a stretch of track which
+    turns in one direction, with that direction being positive."""
+    # Split where there is a real straight between two parts of the
+    # section, even if the car never stops turning completely.  Look for
+    # dips which are low compared to the highest points on both sides.
+    left_peak = np.maximum.accumulate(section)
+    right_peak = np.maximum.accumulate(section[::-1])[::-1]
+    lower_peak = np.minimum(left_peak, right_peak)
+    depth = section / lower_peak
+    edges = np.nonzero(np.diff(np.concatenate([[False], depth < CORNER_TRIM, [False]])))[0]
+    dips = [int(s + np.argmin(depth[s:e])) for s, e in zip(edges[::2], edges[1::2])]
+    for dip in sorted(dips, key=lambda i: depth[i]): # deepest first
+        if lower_peak[dip] < CORNER_PEAK_G:
+            continue
+        before = np.nonzero(section[:dip] >= left_peak[dip] * CORNER_TRIM)[0][-1] + 1
+        after = dip + np.nonzero(section[dip:] >= right_peak[dip] * CORNER_TRIM)[0][0]
+        if (after - before) * step >= MIN_STRAIGHT:
+            return (trim_and_split(section[:dip], step) +
+                    [(s + dip, e + dip) for s, e in trim_and_split(section[dip:], step)])
+
+    # Trim the gradual steering at entry and exit, which is mostly on the
+    # straights.  Use the outermost points so double apexes stay whole.
+    inside = np.nonzero(section >= np.max(section) * CORNER_TRIM)[0]
+    return [(int(inside[0]), int(inside[-1]) + 1)]
+
+def find_corners(lat_g, step, closed):
+    """Returns an ordered list of [start, end, direction] with direction 1 = right, -1 = left.
+
+    start and end are indexes into lat_g.  For closed circuits they are
+    modulo len(lat_g), so a corner may span the start/finish line."""
+    def find_runs(direction):
+        edges = np.concatenate([[0], np.nonzero(np.diff(direction))[0] + 1, [len(direction)]])
+        return [(int(s), int(e), int(direction[s])) for s, e in zip(edges[:-1], edges[1:])]
+
+    def calc_direction(v):
+        return (v > CORNER_EDGE_G).astype(int) - (v < -CORNER_EDGE_G).astype(int)
+
+    # For closed circuits, rotate the data to start in the middle of a
+    # straight so that we never have to look for corners across the ends.
+    origin = 0
+    if closed:
+        doubled = calc_direction(np.concatenate([lat_g, lat_g]))
+        straights = [(e - s, (s + e) // 2) for s, e, d in find_runs(doubled) if d == 0]
+        if straights:
+            origin = max(straights)[1] % len(lat_g)
+        lat_g = np.roll(lat_g, -origin)
+
+    corners = []
+    for start, end, direction in find_runs(calc_direction(lat_g)):
+        if not direction or np.max(np.abs(lat_g[start:end])) < CORNER_PEAK_G:
+            continue
+        if (corners and corners[-1][2] == direction
+            and (start - corners[-1][1]) * step < MIN_STRAIGHT):
+            corners[-1][1] = end # same direction, just have one big corner
+        else:
+            corners.append([start, end, direction])
+
+    corners = [[start + s, start + e, direction]
+               for start, end, direction in corners
+               for s, e in trim_and_split(lat_g[start:end] * direction, step)]
+
+    # If there is no real straight between corners, change over where the
+    # car is going straightest.
+    for prev, corner in zip(corners[:-1], corners[1:]):
+        if prev[1] < corner[0] and (corner[0] - prev[1]) * step < MIN_STRAIGHT:
+            prev[1] = corner[0] = prev[1] + int(np.argmin(np.abs(lat_g[prev[1]:corner[0]])))
+
+    if closed:
+        corners = sorted([(s + origin) % len(lat_g), (e + origin) % len(lat_g), d]
+                         for s, e, d in corners)
+    return corners
+
+def corners_to_sections(corners, num, closed):
+    """Convert find_corners output to an ordered list of (end index, type, name).
+
+    Each section starts where the previous one ends.  The first section
+    starts at the last section's end, wrapping past the start/finish line."""
+    sections = []
+    for i, (start, end, direction) in enumerate(corners):
+        prev = (i - 1) % len(corners)
+        if start != corners[prev][1] and (closed or start > 0):
+            sections.append((start, 'Straight', 'Str %d-%d' % (prev + 1, i + 1)))
+        if closed or end < num:
+            sections.append((end, 'Right' if direction > 0 else 'Left', 'Turn %d' % (i + 1)))
+    # Stay clear of the start/finish line, where it would be ambiguous
+    # whether the marker is at the start or the end of the lap.
+    margin = 3
+    return sorted((min(max(end, margin), num - margin), typ, name)
+                  for end, typ, name in sections)
+
 def select_track(logref):
     t1 = time.perf_counter()
 
@@ -127,11 +286,9 @@ def select_track(logref):
     if not len(gps_lat.values) or not len(gps_long.values):
         return None
 
-    marker_sample = 1 # meters
-    map_sample = 10 # units of marker_sample
+    map_sample = 10 # meters
     dist = np.linspace(lap.start.dist, lap.end.dist,
                        num=round((lap.end.dist - lap.start.dist) / map_sample) * map_sample + 1)
-    speed = gps_speed.interp_many(dist, mode_time=False)
     lat = gps_lat.interp_many(dist, mode_time=False)
     lon = gps_long.interp_many(dist, mode_time=False)
     if len(gps_alt.values):
@@ -141,8 +298,9 @@ def select_track(logref):
     dist -= dist[0]
 
     # fudge the data so we start and finish at the exact same point (if they're close)
-    if np.linalg.norm(np.array(gps.lla2ecef(lat[0], lon[0], alt[0])) -
-                      np.array(gps.lla2ecef(lat[-1], lon[-1], alt[-1]))) < 20:
+    closed = np.linalg.norm(np.array(gps.lla2ecef(lat[0], lon[0], alt[0])) -
+                            np.array(gps.lla2ecef(lat[-1], lon[-1], alt[-1]))) < MAX_CLOSE_DIST
+    if closed:
         lat += (lat[0] - lat[-1]) * np.linspace(0, 1, num=len(lat))
         lon += (lon[0] - lon[-1]) * np.linspace(0, 1, num=len(lon))
         alt += (alt[0] - alt[-1]) * np.linspace(0, 1, num=len(alt))
@@ -156,88 +314,17 @@ def select_track(logref):
         name = logref.log.get_metadata()['Venue']
     except KeyError:
         name = 'Unknown'
-    latrad = lat * (np.pi / 180)
-    lonrad = lon * (np.pi /180)
-    hsample = 4 # units of marker_sample.  Have > 1 to work around MoTeC GPS sampling issues
-    orig_index = hsample // 2
-    heading = np.arctan2(np.cos(latrad[hsample:]) * np.sin(lonrad[hsample:] - lonrad[:-hsample]),
-                         np.cos(latrad[:-hsample]) * np.sin(latrad[hsample:])
-                         - np.sin(latrad[:-hsample]) * np.cos(latrad[hsample:])
-                         * np.cos(lonrad[hsample:] - lonrad[:-hsample])) * (180 / np.pi)
-
-    tsample = 10 # units of marker_sample
-    orig_index += tsample // 2
-    turn = heading[tsample:] - heading[:-tsample]
-    turn = (turn + 540) % 360 - 180 # normalize to -180 to 180
-    turn *= speed[orig_index:-orig_index]
-
-    # sliding window calculation
-    window = 4
-    orig_index -= 1
-    turn = np.concatenate([[0.], np.cumsum(turn)])
-    orig_index += window // 2
-    turn = (turn[window:] - turn[:-window]) * (1./window)
+    lat_g = median_lateral_g(logref, gps_lat, gps_long, gps_speed, len(dist), closed)
+    if lat_g is None:
+        return None
 
     t2 = time.perf_counter()
 
-    type_map = ['Straight', 'Right', 'Left']
-    typ = (turn > 150) + 2 * (turn < -150)
-
-    # find points where typ changes
-    typidx = list(memoryview(np.concatenate([[0],
-                                             np.nonzero(typ[1:] != typ[:-1])[0] + 1,
-                                             [len(typ)]])))
-    # check for short straights and join correctly (same turn->same turn - extend, different turn - find 0 crossing)
-    min_straight = 25 # meters
-    for i in range(len(typidx), 1, -1):
-        # need the out of bounds check here because this loop can
-        # delete more than 1 element, causing the out of bounds check
-        # to fail in later iterations
-        if i + 2 >= len(typidx):
-            continue
-
-        # look at the straight from [i] to [i+1], if short, merge into turn starting at [i-1] and [i+1]
-        if typ[typidx[i]] == 0 and typidx[i+1] - typidx[i] < min_straight:
-            if typ[typidx[i-1]] == typ[typidx[i+1]]:
-                # same direction turn, just have one big turn
-                typidx.pop(i)
-                typidx.pop(i)
-            else:
-                # different direction turns, find the best zero crossing
-                subset = turn[typidx[i]:typidx[i+1]]
-                zero_cross = np.nonzero((subset[1:] > 0) != (subset[:-1] > 0))[0]
-                if len(zero_cross):
-                    newidx = int(zero_cross[0]) + typidx[i] + 1
-                    typ[newidx - 1] = typ[typidx[i] - 1]
-                    typ[newidx] = typ[typidx[i+1]]
-                    typidx[i+1] = newidx
-                    typidx.pop(i)
-
-    # check for short turns and drop?
-    min_turn = 10 # meters
-    for i in range(len(typidx), 1, -1):
-        if i + 2 < len(typidx) and typ[typidx[i]] != 0 and typidx[i+1] - typidx[i] < min_turn:
-            typidx.pop(i)
-            typidx.pop(i)
-
-    sectors = [state.Marker('Hi', lat[i + orig_index], lon[i + orig_index], type_map[typ[i - 1]])
-               for i in typidx[1:-1]]
+    corners = find_corners(lat_g, dist[-1] / len(lat_g), closed)
+    sectors = [state.Marker(name, float(lat[idx]), float(lon[idx]), typ)
+               for idx, typ, name in corners_to_sections(corners, len(lat_g), closed)]
     if not sectors:
         return None
-
-    num = 0
-    for s in sectors:
-        if s.typ != 'Straight':
-            num += 1
-            s.name = 'Turn %d' % num
-    last = num
-    num = 1
-    for s in sectors:
-        if s.typ == 'Straight':
-            s.name = 'Str %d-%d' % (last, num if sectors[-1] != s else 1)
-        else:
-            last = num
-            num += 1
 
     t4 = time.perf_counter()
 
