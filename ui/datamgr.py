@@ -252,14 +252,25 @@ class DataDockWidget(TempDockWidget):
         self.status_msg.emit('Scanning ' + todo)
         new_files = []
         new_dirs = []
-        for obj in os.scandir(todo):
-            if obj.is_dir():
-                new_dirs.append(obj.path + os.sep)
-                # need to send this back to the main thread to call addPath on self.watcher safely
-                self.add_watch.emit(obj.path)
-            else:
-                stat = obj.stat()
-                new_files.append((obj.path, stat.st_size, stat.st_mtime))
+        try:
+            entries = list(os.scandir(todo))
+        except OSError:
+            # Missing or unreadable.  Keep any cached entries in case it is only temporary, like
+            # an unplugged drive.
+            self.status_msg.emit('')
+            return
+        for obj in entries:
+            try:
+                if obj.is_dir():
+                    new_dirs.append(obj.path + os.sep)
+                    # need to send this back to the main thread to call addPath on
+                    # self.watcher safely
+                    self.add_watch.emit(obj.path)
+                else:
+                    stat = obj.stat()
+                    new_files.append((obj.path, stat.st_size, stat.st_mtime))
+            except OSError:
+                pass # deleted since we listed the directory, or a broken link
 
         self.prune_cache(todo, [fname for fname, _, _ in new_files] + new_dirs)
 
