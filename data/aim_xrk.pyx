@@ -604,6 +604,7 @@ def _decode_sequence(s, progress=None):
 
     laps = None
     utc_start_time = None
+    gps_time = 0.
     if not channels:
         t4 = time.perf_counter()
         pass # nothing to do
@@ -614,12 +615,12 @@ def _decode_sequence(s, progress=None):
             group_work = worker.map(process_group, [x for x in groups if x])
             channel_work = worker.map(process_channel,
                                       [x for x in channels if x and not x.group])
-            gps_ch, laps, utc_start_time = bg_work.result()
-            t4 = time.perf_counter()
             for i in group_work:
                 pass
             for i in channel_work:
                 pass
+            t4 = time.perf_counter()
+            gps_ch, laps, utc_start_time, gps_time = bg_work.result()
             channels.extend(gps_ch)
     else:
         for g in groups:
@@ -627,14 +628,16 @@ def _decode_sequence(s, progress=None):
         for c in channels:
             if c and not c.group: process_channel(c)
         t4 = time.perf_counter()
-        gps_ch, laps, utc_start_time = _bg_gps_laps(
+        gps_ch, laps, utc_start_time, gps_time = _bg_gps_laps(
             <cython.uchar[:gpsmsg.size()]> &gpsmsg[0],
             messages, time_offset, last_time)
         channels.extend(gps_ch)
 
     t3 = time.perf_counter()
     if t3-t1 > 0.1:
-        print('division: scan=%f, gps=%f, group/ch=%f more' % (t2-t1, t4-t2, t3-t4))
+        # With progress, gps and group/ch run in parallel so their times overlap.
+        print('division: scan=%f, group/ch=%f, gps=%f%s, total=%f' %
+              (t2-t1, t4-t2, gps_time, ' (parallel)' if progress else '', t3-t1))
 
     return DataStream(
         channels={ch.long_name: ch for ch in channels
@@ -672,6 +675,7 @@ def _get_metadata(msg_by_type):
     return ret
 
 def _bg_gps_laps(gpsmsg, msg_by_type, time_offset, last_time):
+    t1 = time.perf_counter()
     channels = _decode_gps(gpsmsg, time_offset)
     lat_ch = None
     lon_ch = None
@@ -679,7 +683,8 @@ def _bg_gps_laps(gpsmsg, msg_by_type, time_offset, last_time):
         if ch.long_name == 'GPS Latitude': lat_ch = ch
         if ch.long_name == 'GPS Longitude': lon_ch = ch
     laps = _get_laps(lat_ch, lon_ch, msg_by_type, time_offset, last_time)
-    return channels, laps, _utc_start_time(gpsmsg, time_offset)
+    utc_start_time = _utc_start_time(gpsmsg, time_offset)
+    return channels, laps, utc_start_time, time.perf_counter() - t1
 
 def _utc_start_time(gpsmsg, time_offset):
     # UTC time at log time 0, according to GPS.
