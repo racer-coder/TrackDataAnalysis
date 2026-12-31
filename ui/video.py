@@ -39,20 +39,21 @@ def get_proc_address(_, name: bytes):
     return QOpenGLContext.currentContext().getProcAddress(name) or 0
 
 
-def estimate_lap_offset(vname, lap):
+def estimate_lap_alignment(vname, lap):
+    """Returns (video_alignment, video_rate) for LogRef."""
     try:
         leap_seconds = datetime.timedelta(seconds=18)
-        video_time = gpmf.MP4_estimate_start_time(vname)
+        video_time, rate = gpmf.MP4_estimate_clock(vname)
         log_time = datetime.datetime.combine(
             video_time.date(),
             datetime.time.fromisoformat(lap.log.log.get_metadata()['Log Time']),
             tzinfo=datetime.timezone.utc) - leap_seconds
         delta = (log_time - video_time).total_seconds()
         delta = (delta + 1800) % 3600 - 1800 # discard differences of +- hours to ignore tz
-        return delta * 1000 # convert to ms
+        return round(delta * rate * 1000), rate # convert to ms
     except:
         traceback.print_exc()
-        return 0 # sensible default
+        return 0, 1 # sensible default
 
 #class Video(QVideoWidget):
 class OneVideo(QOpenGLWidget):
@@ -162,7 +163,7 @@ class OneVideo(QOpenGLWidget):
             self.vname = lap.log.video_file
             self.player.play(self.vname)
             self.player.wait_for_property('seekable', timeout=1.5)
-        seek_time = max(0, lap.log.video_alignment + self.data_view.cursor2outTime(lap)) / 1000
+        seek_time = max(0, lap.log.outTime2videoTime(self.data_view.cursor2outTime(lap))) / 1000
         if (abs(seek_time - self.last_seek_time) < 0.002 and
             (self.async_outstanding or self.last_seek_exact)):
             return
@@ -180,7 +181,8 @@ class OneVideo(QOpenGLWidget):
             if not self.secondary:
                 old_cursor = self.data_view.cursor_time
                 self.data_view.cursor_time = self.data_view.outTime2cursor(
-                    self.data_view.ref_lap, newt * 1000 - self.data_view.ref_lap.log.video_alignment)
+                    self.data_view.ref_lap,
+                    self.data_view.ref_lap.log.videoTime2outTime(newt * 1000))
                 self.data_view.cursor_change.emit(old_cursor)
             else:
                 # feedback loop to keep video playback in sync
@@ -192,10 +194,10 @@ class OneVideo(QOpenGLWidget):
                                 self.data_view.offTime2outMode(self.data_view.ref_lap,
                                                                cursor_time))
                 # what should our local video time be in catchup_time given what ref_lap is doing
-                vtime = (self.data_view.alt_lap.log.video_alignment +
-                         self.data_view.offMode2outTime(
-                             self.data_view.alt_lap,
-                             self.data_view.getTDValue(self.data_view.cursor_time) + catchup_mode))
+                vtime = self.data_view.alt_lap.log.outTime2videoTime(
+                    self.data_view.offMode2outTime(
+                        self.data_view.alt_lap,
+                        self.data_view.getTDValue(self.data_view.cursor_time) + catchup_mode))
                 delta = vtime / 1000 - newt # in seconds
                 newscale = delta / catchup_time
                 newscale = 0.75 * self.playback_rate + 0.25 * newscale # dampen oscillations
@@ -245,9 +247,9 @@ class AlignmentSlider(widgets.MouseHelperWidget):
     def xaxis_drag(self, relPos, absPos, orig_align):
         rel = self.x_axis.invertRelative(relPos.x())
         log = self.data_view.ref_lap.log
-        log.video_alignment = orig_align - rel
+        log.video_alignment = round(orig_align - rel)
         self.data_view.video_alignment[log.log.get_filename()] = (
-            log.video_file, log.video_alignment)
+            log.video_file, log.video_alignment, log.video_rate)
         self.data_view.cursor_change.emit(None)
 
     def select_font(self):
@@ -268,7 +270,8 @@ class AlignmentSlider(widgets.MouseHelperWidget):
         ph = widgets.makePaintHelper(self, event)
         self.xaxis_click.geometry.setRect(0, 0, ph.size.width(), ph.size.height())
         session_time = self.data_view.cursor2outTime(self.data_view.ref_lap)
-        zero_offset = session_time + self.data_view.ref_lap.log.video_alignment - self.zoom_window / 2
+        zero_offset = (self.data_view.ref_lap.log.outTime2videoTime(session_time)
+                       - self.zoom_window / 2)
         est_spacing = roundUpHumanNumber(self.zoom_window / (ph.size.width() / ph.scale / 60))
         self.x_axis = AxisGrid(zero_offset, zero_offset + self.zoom_window, est_spacing,
                                ph.size.width() / self.zoom_window, 0, 0)
@@ -376,8 +379,10 @@ class Video(QWidget):
         else:
             if not lap.log.video_file:
                 try:
-                    lap.log.video_file, lap.log.video_alignment = self.data_view.video_alignment[
-                        lap.log.log.get_filename()]
+                    # rate is missing in older workspaces
+                    lap.log.video_file, lap.log.video_alignment, *rate = (
+                        self.data_view.video_alignment[lap.log.log.get_filename()])
+                    lap.log.video_rate = rate[0] if rate else 1
                 except KeyError:
                     if self.videos[idx] and self.videos[idx].vname:
                         # clear it out, we'll create a fresh one a couple lines later
@@ -404,9 +409,10 @@ class Video(QWidget):
         if file_name:
             self.data_view.config['main']['open_video_last_dir'] = os.path.dirname(file_name)
             lap.log.video_file = file_name
-            lap.log.video_alignment = estimate_lap_offset(file_name, lap)
+            lap.log.video_alignment, lap.log.video_rate = estimate_lap_alignment(
+                file_name, lap)
             self.data_view.video_alignment[lap.log.log.get_filename()] = (
-                lap.log.video_file, lap.log.video_alignment)
+                lap.log.video_file, lap.log.video_alignment, lap.log.video_rate)
             self.updateCursor(None)
 
     def set_align_mode(self, mode):

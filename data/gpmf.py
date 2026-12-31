@@ -4,6 +4,7 @@
 import datetime
 import mmap
 import pprint
+import statistics
 import struct
 
 def valid_4cc(fc):
@@ -227,7 +228,27 @@ def KLV_parser(m):
 # reading them all is slow.  An evenly spaced subset is enough for an estimate.
 MIN_START_TIME_SAMPLES = 400
 
-def MP4_estimate_start_time(fname):
+# Crystal oscillators are good to well under this.  A larger apparent drift means
+# the clip is too short to measure it, or the GPS time stepped partway through.
+MAX_CLOCK_DRIFT = 200e-6
+
+def fit_clock(samples):
+    """Fit offset = start + drift * t to a time-ordered list of (t, offset).
+
+    Returns (start, drift).  Uses medians rather than least squares to tolerate outliers.
+    """
+    half = len(samples) // 2
+    slopes = [(o2 - o1) / (t2 - t1)
+              for (t1, o1), (t2, o2) in zip(samples, samples[half:])
+              if t2 > t1]
+    drift = statistics.median(slopes) if slopes else 0
+    if abs(drift) > MAX_CLOCK_DRIFT:
+        drift = 0
+    return statistics.median(o - drift * t for t, o in samples), drift
+
+def MP4_estimate_clock(fname):
+    """Returns (UTC time at the start of the video, video seconds per GPS second),
+    or None if there are no GPS timestamps."""
     with open(fname, 'rb') as f:
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
             try:
@@ -242,20 +263,19 @@ def MP4_estimate_start_time(fname):
                         for fc2, d2 in d:
                             if fc2 == 'GPSU':
                                 if d2[0]:
-                                    ret.append(d2[0] - datetime.timedelta(seconds=p.start_time))
+                                    ret.append((p.start_time,
+                                                d2[0] - datetime.timedelta(seconds=p.start_time)))
             p = payloads = None # drop last references to mmap
             if not ret:
                 return None
-            ret.sort()
-            base_line = ret[len(ret) // 2]
-            ret = [r - base_line
-                   for r in ret
-                   if abs((r - base_line).total_seconds()) < 10]
-            return base_line + sum(ret, start=datetime.timedelta()) / len(ret)
+            base_line = statistics.median_high(r for _, r in ret)
+            ret = [(t, (r - base_line).total_seconds()) for t, r in ret]
+            start, drift = fit_clock([(t, r) for t, r in ret if abs(r) < 10])
+            return base_line + datetime.timedelta(seconds=start), 1 / (1 + drift)
 
 if __name__ == '__main__':
     import sys
-    #print(MP4_estimate_start_time(sys.argv[1]))
+    #print(MP4_estimate_clock(sys.argv[1]))
     #sys.exit(0)
     with open(sys.argv[1], 'rb') as f:
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:

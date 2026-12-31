@@ -159,10 +159,17 @@ class TimeDistRef:
 class LogRef:
     log: distance.DistanceWrapper
     video_file: typing.Optional[str] = None
-    video_alignment: typing.Optional[int] = None
+    video_alignment: typing.Optional[int] = None # video time (ms) at log time 0
+    video_rate: float = 1 # video clock speed relative to log clock
     laps: typing.List['LapRef'] = field(default_factory=list)
     best_lap: typing.Optional['LapRef'] = None
     math_cache: typing.Dict[str, ChannelData] = field(default_factory=dict)
+
+    def outTime2videoTime(self, time):
+        return self.video_alignment + time * self.video_rate
+
+    def videoTime2outTime(self, time):
+        return (time - self.video_alignment) / self.video_rate
 
     def get_channel_data(self, name, unit, maths=None):
         k = (name, unit)
@@ -262,7 +269,8 @@ class DataView:
     mode_offset: bool # Whether we have lap offsets
     log_files: typing.List[LogRef]
     active_component: typing.Optional[QWidget] # widget with current focus
-    video_alignment: typing.Dict[str, typing.Tuple[str, int]] # {log_fname: (vid_fname, vid_align)}
+    # {log_fname: (vid_fname, vid_align, vid_rate)}; vid_rate is missing in older workspaces
+    video_alignment: typing.Dict[str, typing.Tuple]
     maps_key: typing.Optional[typing.Tuple[str, str]] # provider ('maptiler'), key
 
     # channel_overrides contains only those properties explicitly set by the user.
