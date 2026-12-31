@@ -77,6 +77,8 @@ class GraphHelper:
         self.axis_pen = QPen(QColor(192, 192, 192))
         self.grid_pen = QPen(QColor(64, 64, 64))
         self.grid_pen.setStyle(Qt.DotLine)
+        self.zero_grid_pen = QPen(QColor(160, 160, 160)) # more visible line for y=0
+        self.zero_grid_pen.setStyle(Qt.DotLine)
 
     def setArea(self, rect, n_y_axis, n_x_axis):
         self.total_area = rect.adjusted(0, 0, -1, 0)
@@ -105,8 +107,9 @@ class GraphHelper:
             self.ph.painter.drawLine(gx, self.graph_area.top(), gx, self.graph_area.bottom())
 
     def paintYGrid(self):
-        self.ph.painter.setPen(self.grid_pen)
-        for gy in self.y_axis.tickCoords():
+        vals = self.y_axis.tickVals()
+        for val, gy in zip(vals.data, self.y_axis.calc(vals).data):
+            self.ph.painter.setPen(self.grid_pen if val else self.zero_grid_pen)
             self.ph.painter.drawLine(self.graph_area.left(), gy, self.graph_area.right(), gy)
 
     def paintYLabel(self, lbl):
