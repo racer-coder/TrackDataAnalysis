@@ -522,7 +522,8 @@ def _decode_sequence(s, progress=None):
     assert pos == len(s)
     # quick scan through all the groups/channels for the first used timecode
     if channels:
-        for gci in range(len(gc_data)):
+        # Both len(gc_data) and iterating over gc_data directly make Cython copy all of the data.
+        for gci in range(sizeof(gc_data) // sizeof(gc_data[0])):
             for di in range(gc_data[gci].size()):
                 if gc_data[gci][di].data.size():
                     tc = (gc_data[gci][di].timecodes[0]
