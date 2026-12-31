@@ -4,6 +4,7 @@
 from array import array
 import concurrent.futures
 import ctypes
+import datetime
 from dataclasses import dataclass, field
 import math
 import mmap
@@ -68,6 +69,7 @@ class DataStream:
     messages: Dict[str, List[Message]]
     laps: List[base.Lap]
     time_offset: int
+    utc_start_time: Optional[datetime.datetime]
 
 @dataclass(**dc_slots)
 class Decoder:
@@ -601,6 +603,7 @@ def _decode_sequence(s, progress=None):
             c.sampledata = np.divide(c.sampledata, 1000).data
 
     laps = None
+    utc_start_time = None
     if not channels:
         t4 = time.perf_counter()
         pass # nothing to do
@@ -611,7 +614,7 @@ def _decode_sequence(s, progress=None):
             group_work = worker.map(process_group, [x for x in groups if x])
             channel_work = worker.map(process_channel,
                                       [x for x in channels if x and not x.group])
-            gps_ch, laps = bg_work.result()
+            gps_ch, laps, utc_start_time = bg_work.result()
             t4 = time.perf_counter()
             for i in group_work:
                 pass
@@ -624,8 +627,9 @@ def _decode_sequence(s, progress=None):
         for c in channels:
             if c and not c.group: process_channel(c)
         t4 = time.perf_counter()
-        gps_ch, laps = _bg_gps_laps(<cython.uchar[:gpsmsg.size()]> &gpsmsg[0],
-                                    messages, time_offset, last_time)
+        gps_ch, laps, utc_start_time = _bg_gps_laps(
+            <cython.uchar[:gpsmsg.size()]> &gpsmsg[0],
+            messages, time_offset, last_time)
         channels.extend(gps_ch)
 
     t3 = time.perf_counter()
@@ -638,7 +642,8 @@ def _decode_sequence(s, progress=None):
                   and ch.long_name not in ('StrtRec', 'Master Clk')},
         messages=messages,
         laps=laps,
-        time_offset=time_offset)
+        time_offset=time_offset,
+        utc_start_time=utc_start_time)
 
 def _get_metadata(msg_by_type):
     ret = {}
@@ -674,15 +679,45 @@ def _bg_gps_laps(gpsmsg, msg_by_type, time_offset, last_time):
         if ch.long_name == 'GPS Latitude': lat_ch = ch
         if ch.long_name == 'GPS Longitude': lon_ch = ch
     laps = _get_laps(lat_ch, lon_ch, msg_by_type, time_offset, last_time)
-    return channels, laps
+    return channels, laps, _utc_start_time(gpsmsg, time_offset)
+
+def _utc_start_time(gpsmsg, time_offset):
+    # UTC time at log time 0, according to GPS.
+    if not gpsmsg: return None
+    alldata = memoryview(gpsmsg)
+    timecodes = np.asarray(alldata[0:].cast('i')[::56//4])
+    itow_ms = np.asarray(alldata[4:].cast('I')[::56//4])
+    weekN = np.asarray(alldata[12:].cast('H')[::56//2])
+    valid = weekN != 0 # no GPS time yet
+    if not valid.any(): return None
+    start_ms = np.median(weekN[valid].astype(np.int64) * (7 * 86400 * 1000)
+                         + itow_ms[valid] - (timecodes[valid].astype(np.int64) - time_offset))
+    try:
+        return gps.gps2utc(datetime.datetime(1980, 1, 6)
+                           + datetime.timedelta(milliseconds=int(start_ms)))
+    except ValueError: # bogus week number
+        return None
+
+def _fix_log_time(metadata, utc_start_time):
+    # The header's time can be off from the actual start of the log by a
+    # few seconds or even a minute.  Replace it with the exact time from
+    # GPS, only using the header to determine the timezone (which we
+    # assume is a multiple of 15 minutes).
+    try:
+        header = datetime.datetime.strptime(metadata['Log Date'] + ' ' + metadata['Log Time'],
+                                            '%m/%d/%Y %H:%M:%S')
+    except (KeyError, ValueError):
+        return
+    tz_unit = datetime.timedelta(minutes=15)
+    start = utc_start_time + round((header - utc_start_time) / tz_unit) * tz_unit
+    metadata['Log Date'] = start.strftime('%m/%d/%Y')
+    metadata['Log Time'] = start.time().isoformat('milliseconds')
 
 def _decode_gps(gpsmsg, time_offset):
     if not gpsmsg: return []
     alldata = memoryview(gpsmsg)
     assert len(alldata) % 56 == 0
     timecodes = np.asarray(alldata[0:].cast('i')[::56//4])
-    #itow_ms = alldata[4:].cast('I')[::56//4]
-    #weekN = alldata[12:].cast('H')[::56//2]
     ecefX_cm = alldata[16:].cast('i')[::56//4]
     ecefY_cm = alldata[20:].cast('i')[::56//4]
     ecefZ_cm = alldata[24:].cast('i')[::56//4]
@@ -763,6 +798,10 @@ def AIMXRK(fname, progress):
             data = _decode_sequence(m, progress)
     #pprint({k: len(v) for k, v in self.msg_by_type.items()})
 
+    metadata = _get_metadata(data.messages)
+    if data.utc_start_time:
+        _fix_log_time(metadata, data.utc_start_time)
+
     return base.LogFile(
         {ch.long_name: base.Channel(ch.timecodes,
                                     ch.sampledata,
@@ -772,7 +811,7 @@ def AIMXRK(fname, progress):
                                     interpolate = ch.interpolate)
          for ch in data.channels.values()},
         data.laps,
-        _get_metadata(data.messages),
+        metadata,
         ['GPS Speed', 'GPS Latitude', 'GPS Longitude', 'GPS Altitude'],
         fname)
 

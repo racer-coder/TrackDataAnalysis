@@ -2,6 +2,7 @@
 # Copyright 2024, Scott Smith.  MIT License (see LICENSE).
 
 from collections import namedtuple
+import datetime
 import numpy as np
 
 # None of the algorithms are slow
@@ -24,6 +25,25 @@ import numpy as np
 # difficult to vectorize (poor for numpy/python)
 
 GPS = namedtuple('GPS', ['lat', 'long', 'alt'])
+
+# (UTC date the offset took effect, GPS - UTC in seconds), newest first.
+# Add an entry at the top if IERS (Bulletin C) announces another leap second.
+LEAP_SECONDS = [
+    (datetime.datetime(2017, 1, 1), 18),
+    (datetime.datetime(2015, 7, 1), 17),
+    (datetime.datetime(2012, 7, 1), 16),
+    (datetime.datetime(2009, 1, 1), 15),
+    (datetime.datetime(2006, 1, 1), 14),
+    (datetime.datetime(1999, 1, 1), 13),
+]
+
+# convert a naive datetime from GPS time to UTC.  Only valid for 1999 and later.
+def gps2utc(t):
+    for start, offset in LEAP_SECONDS:
+        utc = t - datetime.timedelta(seconds=offset)
+        if utc >= start:
+            return utc
+    raise ValueError('No leap second data for %s' % t)
 
 # convert lat/long/zoom to web mercator.  lat/long are degrees
 # returns x,y as floats - integer component is which tile to download

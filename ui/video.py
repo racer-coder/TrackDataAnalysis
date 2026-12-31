@@ -42,12 +42,11 @@ def get_proc_address(_, name: bytes):
 def estimate_lap_alignment(vname, lap):
     """Returns (video_alignment, video_rate) for LogRef."""
     try:
-        leap_seconds = datetime.timedelta(seconds=18)
         video_time, rate = gpmf.MP4_estimate_clock(vname)
         log_time = datetime.datetime.combine(
             video_time.date(),
             datetime.time.fromisoformat(lap.log.log.get_metadata()['Log Time']),
-            tzinfo=datetime.timezone.utc) - leap_seconds
+            tzinfo=datetime.timezone.utc)
         delta = (log_time - video_time).total_seconds()
         delta = (delta + 1800) % 3600 - 1800 # discard differences of +- hours to ignore tz
         return round(delta * rate * 1000), rate # convert to ms
