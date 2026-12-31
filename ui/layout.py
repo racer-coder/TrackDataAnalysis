@@ -3,6 +3,7 @@
 
 import configparser
 from dataclasses import dataclass
+import json
 import typing
 
 from PySide6.QtCore import Qt, Signal
@@ -401,7 +402,9 @@ class LayoutManager(QWidget):
             name = '%s %d' % (ws.name, i)
             if all(name != ws.name for ws in self.current_book.sheets):
                 break
-        worksheet = Worksheet(name=name, mode_time=ws.mode_time, components=ws.components)
+        # Serialize, so that the two worksheets don't share component state.
+        worksheet = Worksheet(name=name, mode_time=ws.mode_time,
+                              components=json.loads(json.dumps(ws.components)))
         idx = self.tabbar.addTab(name)
         self.tabbar.setTabData(idx, worksheet)
         self.last_book.last_sheet = worksheet

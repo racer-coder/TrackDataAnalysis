@@ -2,6 +2,7 @@
 # Copyright 2024, Scott Smith.  MIT License (see LICENSE).
 
 import enum
+import json
 
 from PySide6.QtGui import (
     QAction,
@@ -66,7 +67,7 @@ class ComponentManager(QWidget):
         self.addAction(act)
         self.setContextMenuPolicy(Qt.ActionsContextMenu)
 
-        self.component_clipboard = None
+        self.component_clipboard = None # json
 
     def graphMaker(self, cls, *args, **kwargs):
         return lambda: ComponentBase(self, None, self.dataView,
@@ -132,11 +133,12 @@ class ComponentManager(QWidget):
         cb.deleteLater()
 
     def copy_component(self, cb):
-        self.component_clipboard = cb.childWidget.save_state()
+        # Serialize, so that the clipboard and anything pasted from it don't share state with cb.
+        self.component_clipboard = json.dumps(cb.childWidget.save_state())
 
     def paste_component(self):
-        widg = self.component_clipboard
-        if widg:
+        if self.component_clipboard:
+            widg = json.loads(self.component_clipboard)
             ComponentBase(self, widg['base'], self.dataView,
                           self.factory[widg['type']](self.dataView, state=widg))
 
