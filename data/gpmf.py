@@ -256,10 +256,15 @@ def MP4_estimate_clock(fname):
             except AttributeError:
                 pass # Windows
             ret = []
+            delays = []
             payloads = parse_mp4(memoryview(m))
             for p in payloads[::max(1, len(payloads) // MIN_START_TIME_SAMPLES)]:
                 for fc, d in KLV_parser(p.data)[0][1]:
                     if fc == 'STRM':
+                        strm = dict(d)
+                        # TIMO on the GPS stream would describe the GPS data, not the video
+                        if 'TIMO' in strm and 'GPSU' not in strm:
+                            delays.extend(strm['TIMO'])
                         for fc2, d2 in d:
                             if fc2 == 'GPSU':
                                 if d2[0]:
@@ -271,6 +276,12 @@ def MP4_estimate_clock(fname):
             base_line = statistics.median_high(r for _, r in ret)
             ret = [(t, (r - base_line).total_seconds()) for t, r in ret]
             start, drift = fit_clock([(t, r) for t, r in ret if abs(r) < 10])
+            # Stabilization appears to buffer the video (~1s), but not the GPS, so
+            # each GPS time is stored alongside an older frame and our estimate is
+            # late.  GoPro doesn't document this; we infer the delay from TIMO on
+            # the other streams.  Use the median since TIMO has wild outliers.
+            if delays:
+                start -= statistics.median(delays)
             return base_line + datetime.timedelta(seconds=start), 1 / (1 + drift)
 
 if __name__ == '__main__':
