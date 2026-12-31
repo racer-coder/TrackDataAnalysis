@@ -161,7 +161,7 @@ class OneVideo(QOpenGLWidget):
         if lap.log.video_file != self.vname:
             self.vname = lap.log.video_file
             self.player.play(self.vname)
-            self.player.wait_for_property('seekable', timeout=0.5)
+            self.player.wait_for_property('seekable', timeout=1.5)
         seek_time = max(0, lap.log.video_alignment + self.data_view.cursor2outTime(lap)) / 1000
         if (abs(seek_time - self.last_seek_time) < 0.002 and
             (self.async_outstanding or self.last_seek_exact)):
