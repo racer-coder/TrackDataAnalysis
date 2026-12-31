@@ -33,13 +33,17 @@ from . import widgets
 
 class TimeDist(widgets.MouseHelperWidget):
     CURSOR_WIDTH = 10 # scale?
+    DEFAULT_WEIGHT = 100000 # relative height of a graph
+    MIN_GRAPH_HEIGHT = 20 # smallest height a graph can be dragged to, before DPI scaling
 
     def __init__(self, dataView, lapView=None, state=None):
         super().__init__()
         self.dataView = dataView
         if state:
             self.lapView = state['lapView']
-            self.channelGroups = state['channels']
+            # Older workspaces store each graph as just a list of channels.
+            self.channelGroups = [grp if isinstance(grp, dict) else self.makeGroup(grp)
+                                  for grp in state['channels']]
             self.current_channel = state['selected']
             # timeslip is handled later
         else:
@@ -90,6 +94,8 @@ class TimeDist(widgets.MouseHelperWidget):
         self.addMouseHelperTop(self.graph_mouse_helpers)
         self.channel_mouse_helpers = []
         self.addMouseHelperTop(self.channel_mouse_helpers)
+        self.divider_mouse_helpers = []
+        self.addMouseHelperTop(self.divider_mouse_helpers)
 
         self.time_slip = QAction('Show Time Slip', self)
         self.time_slip.setCheckable(True)
@@ -113,9 +119,37 @@ class TimeDist(widgets.MouseHelperWidget):
 
     def toggle_time_slip(self, flag):
         if flag:
-            self.channelGroups.append(['Time Slip'])
+            self.channelGroups.append(self.makeGroup(['Time Slip']))
         else:
             self.tryRemoveChannel('Time Slip')
+        self.update()
+
+    @staticmethod
+    def makeGroup(channel_list, weight=DEFAULT_WEIGHT):
+        '''Entry in channelGroups: the channels one graph shows, and its relative height.'''
+        return {'channels': channel_list, 'weight': weight}
+
+    def dividerCapture(self, absPos):
+        idx, weight_per_pixel, min_heights = self.getLastMouseHelperData('divider')
+        above, below = [grp['weight'] for grp in self.channelGroups[idx:idx+2]]
+        # A graph that is already below its minimum may stay that size, but not shrink further.
+        min_above, min_below = [max(1, min(weight, int(height * weight_per_pixel)))
+                                for weight, height in zip((above, below), min_heights)]
+        return (idx, weight_per_pixel, above, above + below, min_above, min_below)
+
+    def dividerDrag(self, relPos, absPos, saved_state):
+        idx, weight_per_pixel, above, total, min_above, min_below = saved_state
+        above = int(above + relPos.y() * weight_per_pixel)
+        above = max(min_above, min(total - min_below, above))
+        # Only trade space between the two neighbors, so the other graphs don't move.
+        self.channelGroups[idx]['weight'] = above
+        self.channelGroups[idx+1]['weight'] = total - above
+        self.update()
+
+    def dividerEqualize(self, absPos):
+        idx = self.getLastMouseHelperData('divider')[0]
+        above, below = self.channelGroups[idx:idx+2]
+        above['weight'] = below['weight'] = (above['weight'] + below['weight']) // 2
         self.update()
 
     def leftDrag(self, rel_pos, abs_pos, saved_state):
@@ -240,7 +274,8 @@ class TimeDist(widgets.MouseHelperWidget):
                 interpolate = True))
 
     def paintGraph(self, gh, ph, y_offset, height, channel_list, graph_idx):
-        if not self.x_axis: return
+        '''Returns the height used by the channel labels.'''
+        if not self.x_axis: return 0
         gh.graph_area = QRectF(gh.full_graph_area.left(), y_offset,
                                gh.full_graph_area.width(), height)
         # get laps
@@ -457,6 +492,7 @@ class TimeDist(widgets.MouseHelperWidget):
 
         # draw Y axis
         gh.paintYAxis()
+        return next_y - y_offset
 
     def minmax_width(self, channel_font_metrics, d):
         if isinstance(d, list):
@@ -540,14 +576,14 @@ class TimeDist(widgets.MouseHelperWidget):
         self.channel_name_width = max(
             [channel_font_metrics.horizontalAdvance(self.channelName(ch)) + 2 * M_space
              for grp in self.channelGroups
-             for ch in grp], default=0)
+             for ch in grp['channels']], default=0)
         self.channel_ind_width = M_space if self.channel_name_width else 0
         self.channel_value_width = M_space + max([
             self.minmax_width(channel_font_metrics,
                               self.time_slip_data if ch == 'Time Slip' else
                               self.dataView.get_channel_data(self.dataView.ref_lap, ch))
             for grp in self.channelGroups
-            for ch in grp
+            for ch in grp['channels']
             if self.dataView.ref_lap], default=0)
         self.channel_opt_width = 2 * (self.channel_value_width
                                       if self.channel_name_width and self.dataView.alt_lap
@@ -557,6 +593,7 @@ class TimeDist(widgets.MouseHelperWidget):
             if self.channel_name_width and self.lapView else 0)
         self.graph_mouse_helpers.clear()
         self.channel_mouse_helpers.clear()
+        self.divider_mouse_helpers.clear()
 
         # calculate X axis spacing
         self.x_axis = None
@@ -632,25 +669,49 @@ class TimeDist(widgets.MouseHelperWidget):
 
         # paint each channel group graph
         self.cursor_values = []
-        groups = self.channelGroups or [[]]
+        groups = self.channelGroups or [self.makeGroup([])]
+        total_weight = sum(grp['weight'] for grp in groups)
+        separation = 6
+        avail_height = y_div - graph_y - separation * (len(groups) - 1)
         # each graph
         last_cutoff = graph_y
-        separation = 6
+        cutoffs = [] # bottom of each graph
+        min_heights = []
+        weight_so_far = 0
         for i, grp in enumerate(groups):
-            next_cutoff = graph_y + i * separation + (i + 1) * (y_div - graph_y - separation * (len(groups) - 1)) // len(groups)
-            self.paintGraph(gh, ph, last_cutoff, next_cutoff - last_cutoff, grp, i)
+            weight_so_far += grp['weight']
+            next_cutoff = (graph_y + i * separation +
+                           avail_height * weight_so_far // total_weight)
+            # A small weight in a small window can round to nothing, which has no valid Y axis.
+            label_height = self.paintGraph(gh, ph, last_cutoff, max(1, next_cutoff - last_cutoff),
+                                           grp['channels'], i)
+            cutoffs.append(next_cutoff)
+            min_heights.append(max(label_height, self.MIN_GRAPH_HEIGHT * ph.scale))
             last_cutoff = next_cutoff + separation
 
         # separation lines
         pen = QPen(QColor(64, 64, 64))
         pen.setStyle(Qt.SolidLine)
         ph.painter.setPen(pen)
-        for i in range(1, len(groups)):
-            cutoff = graph_y + i * separation + i * (y_div - graph_y - separation * (len(groups) - 1)) / len(groups)
+        grab_margin = 2 * ph.scale # make the gap easier to grab
+        for i, cutoff in enumerate(cutoffs[:-1]):
             ph.painter.drawLine(self.graph_x, cutoff,
                                 ph.size.width(), cutoff)
-            ph.painter.drawLine(self.graph_x, cutoff - separation,
-                                ph.size.width(), cutoff - separation)
+            ph.painter.drawLine(self.graph_x, cutoff + separation,
+                                ph.size.width(), cutoff + separation)
+            if avail_height > 0:
+                self.divider_mouse_helpers.append(
+                    widgets.MouseHelperItem(
+                        geometry=QRectF(self.graph_x, cutoff - grab_margin,
+                                        ph.size.width() - self.graph_x,
+                                        separation + 2 * grab_margin),
+                        cursor=Qt.SizeVerCursor,
+                        clicks=[widgets.MouseHelperClick(Qt.LeftButton,
+                                                         state_capture=self.dividerCapture,
+                                                         move=self.dividerDrag),
+                                widgets.MouseHelperClick(Qt.LeftButton, double=True,
+                                                         state_capture=self.dividerEqualize)],
+                        divider=(i, total_weight / avail_height, min_heights[i:i+2])))
 
         # draw lap boundaries
         pen = QPen(QColor(255, 0, 0))
@@ -748,11 +809,11 @@ class TimeDist(widgets.MouseHelperWidget):
         self.lookupCursor()
 
     def tryRemoveChannel(self, ch):
-        for grp in self.channelGroups:
-            if ch in grp:
-                grp.remove(ch)
-                if not grp:
-                    self.channelGroups.remove(grp)
+        for idx, grp in enumerate(self.channelGroups):
+            if ch in grp['channels']:
+                grp['channels'].remove(ch)
+                if not grp['channels']:
+                    del self.channelGroups[idx]
                 self.update_time_slip_check()
                 return True
         return False
@@ -760,9 +821,10 @@ class TimeDist(widgets.MouseHelperWidget):
     def tryAddChannelExistingGroup(self, ch):
         if self.dataView.ref_lap:
             for grp in self.channelGroups:
-                if grp and (self.dataView.channel_properties[ch].units ==
-                            self.dataView.get_channel_prop(grp[0]).units):
-                    grp.append(ch)
+                chlist = grp['channels']
+                if chlist and (self.dataView.channel_properties[ch].units ==
+                               self.dataView.get_channel_prop(chlist[0]).units):
+                    chlist.append(ch)
                     return True
         return False
 
@@ -771,14 +833,14 @@ class TimeDist(widgets.MouseHelperWidget):
         if not self.tryRemoveChannel(ch):
             if ((QGuiApplication.keyboardModifiers() & Qt.ControlModifier)
                 or not self.tryAddChannelExistingGroup(ch)):
-                self.channelGroups.append([ch])
+                self.channelGroups.append(self.makeGroup([ch]))
         self.dataView.data_change.emit()
         self.update()
 
     def channels(self):
         return {ch
                 for grp in self.channelGroups
-                for ch in grp
+                for ch in grp['channels']
                 if ch != 'Time Slip'}
 
     def updateCursor(self, old_cursor):
@@ -829,7 +891,7 @@ class TimeDist(widgets.MouseHelperWidget):
         if not self.acceptable_drop(e): return
         dst_ch = self.getEventMouseHelperData('channel', e.posF())
         if e.source() == self:
-            src_grp = self.channelGroups[self.current_channel[0]]
+            src_grp = self.channelGroups[self.current_channel[0]]['channels']
             channel = self.current_channel[1]
         else:
             src_grp = None
@@ -838,19 +900,23 @@ class TimeDist(widgets.MouseHelperWidget):
             grp = self.getEventMouseHelperData('graph_idx', e.posF())
             if grp is None:
                 return # Shouldn't happen
+            weight = self.DEFAULT_WEIGHT
             if src_grp is not None:
                 src_grp.remove(channel)
+                if not src_grp:
+                    # moving an entire graph, so keep its size
+                    weight = self.channelGroups[self.current_channel[0]]['weight']
                 if not src_grp and (grp[1] or grp[0] != self.current_channel[0]):
                     self.channelGroups[self.current_channel[0]] = None
             if grp[1]:
-                self.channelGroups.insert(grp[0], [])
+                self.channelGroups.insert(grp[0], self.makeGroup([], weight))
             if not self.channelGroups:
-                self.channelGroups.append([]) # dropping into an empty graph
-            grp = self.channelGroups[grp[0]]
+                self.channelGroups.append(self.makeGroup([])) # dropping into an empty graph
+            grp = self.channelGroups[grp[0]]['channels']
             if channel not in grp:
                 grp.append(channel)
         else:
-            grp = self.channelGroups[dst_ch[0]]
+            grp = self.channelGroups[dst_ch[0]]['channels']
             dst_idx = grp.index(dst_ch[1])
             if src_grp is not None:
                 src_idx = src_grp.index(channel)
@@ -868,7 +934,7 @@ class TimeDist(widgets.MouseHelperWidget):
         if None in self.channelGroups:
             self.channelGroups.remove(None)
         for idx, g in enumerate(self.channelGroups):
-            if g is grp:
+            if g['channels'] is grp:
                 self.current_channel = (idx, channel)
         e.accept()
         self.update_time_slip_check()
@@ -876,8 +942,8 @@ class TimeDist(widgets.MouseHelperWidget):
         self.update()
 
     def update_time_slip_check(self):
-        if self.time_slip.isChecked() != any('Time Slip' in chlist
-                                             for chlist in self.channelGroups):
+        if self.time_slip.isChecked() != any('Time Slip' in grp['channels']
+                                             for grp in self.channelGroups):
             self.time_slip.toggle()
 
     def channelMenuRemove(self, ch):
