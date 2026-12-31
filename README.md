@@ -89,22 +89,19 @@ Analysis" (just press the windows key and start typing Track).
 
 ## Installation (from source)
 
-Track Data Analysis relies on the `PySide6` package for the UI.  This
+Track Data Analysis relies on the `PySide6` package (6.5 or later) for the UI.  This
 precludes Windows versions before 10.
 
 ### Linux / Ubuntu
 
 Track Data Analysis is developed and tested on Ubuntu 22.04.  You can
-use the built in packages for most things except `glfw`, which you'll
-have to install via `pip3`.  Later versions of Ubuntu have switched to
-`python3.11` as the default, which is fine as long as the PySide2
-package is available.  If you're installing PySide2 via `pip3`, then
-you'll want to stick to `python3.10` or older.
+use the built in packages for most things except `PySide6`, which you'll
+have to install via `pip3` to get version 6.5 or later.
 
 Ubuntu 22.04:
 ```
-sudo apt install python3-pyside2.qtwidgets python3-numpy libmpv1
-pip3 install dacite glfw pyyaml # Ubuntu 23.04+ has apt package python3-pyglfw
+sudo apt install python3-numpy libmpv1
+pip3 install dacite pyyaml 'PySide6>=6.5'
 python3 setup.py build_ext --inplace
 ```
 
@@ -141,17 +138,12 @@ python3 gui.py
 
 ### Mac Arm (and probably Intel?)
 
-Mac is a little tricky; PySide2 is not technically supported on Mac
-Arm machines, but it is available on [Homebrew](https://brew.sh/).
-However, they make it a little difficult, and it will only show up
-under Python3.10, so you need to make sure to specify that when
-running various commands.
+You'll need [Homebrew](https://brew.sh/) to install `mpv`; the Python
+packages come from `pip`.
 
 ```
-brew install pyside@2
-brew link pyside@2
 brew install mpv
-pip3.10 install dacite glfw numpy pyyaml
+pip3.10 install dacite numpy pyyaml 'PySide6>=6.5'
 python3.10 setup.py build_ext --inplace
 ```
 

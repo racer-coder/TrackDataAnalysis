@@ -10,6 +10,7 @@ import sys
 
 from PySide6.QtCore import QSize, QStandardPaths, Qt, Signal
 from PySide6.QtGui import QKeySequence
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -73,6 +74,13 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
+
+        # Make Qt create the window with an OpenGL surface from the start.
+        # Otherwise adding the first video makes Qt destroy and recreate the
+        # native window, so the app briefly disappears.
+        self.gl_dummy = QOpenGLWidget(self)
+        self.gl_dummy.setFixedSize(1, 1)
+        self.gl_dummy.hide()
 
         self.config = configparser.ConfigParser()
         self.config['main'] = {} # base structure initialization

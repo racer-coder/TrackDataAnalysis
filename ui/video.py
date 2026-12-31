@@ -1,7 +1,6 @@
 
 # Copyright 2024, Scott Smith.  MIT License (see LICENSE).
 
-import ctypes
 import datetime
 import locale
 import math
@@ -9,13 +8,11 @@ import os
 import platform
 import traceback
 
-import glfw
 from PySide6.QtGui import (
     QAction,
     QColor,
     QFont,
     QFontMetrics,
-    QOffscreenSurface,
     QOpenGLContext,
     QPen,
 )
@@ -35,27 +32,11 @@ from .graphhelper import roundUpHumanNumber, AxisGrid
 from data import gpmf
 
 
-class GetProcAddressGetter:
-    """This wrapper class is necessary because the required function
-    pointers were only exposed from Qt 6.5 onwards
-    https://bugreports.qt.io/browse/PYSIDE-971
+def get_proc_address(_, name: bytes):
+    """Look up an OpenGL function for mpv.  Requires PySide6 6.5 or later
+    (https://bugreports.qt.io/browse/PYSIDE-971)
     """
-
-    def __init__(self):
-        self.surface = QOffscreenSurface()
-        self.surface.create()
-
-        if not glfw.init():
-            raise AssertionError('Cannot initialize OpenGL')
-
-        glfw.window_hint(glfw.VISIBLE, glfw.FALSE)
-        window = glfw.create_window(1, 1, "tda-OpenGL", None, None)
-
-        glfw.make_context_current(window)
-        QOpenGLContext.currentContext().makeCurrent(self.surface)
-
-    def wrap(self, _, name: bytes):
-        return ctypes.cast(glfw.get_proc_address(name.decode('utf8')), ctypes.c_void_p).value
+    return QOpenGLContext.currentContext().getProcAddress(name) or 0
 
 
 def estimate_lap_offset(vname, lap):
@@ -226,7 +207,7 @@ class OneVideo(QOpenGLWidget):
 
     def initializeGL(self):
         if self._get_proc_address_resolver is None:
-            self._get_proc_address_resolver = mpv.MpvGlGetProcAddressFn(GetProcAddressGetter().wrap)
+            self._get_proc_address_resolver = mpv.MpvGlGetProcAddressFn(get_proc_address)
         self.ctx = mpv.MpvRenderContext(
             self.player, 'opengl',
             opengl_init_params={'get_proc_address': self._get_proc_address_resolver})

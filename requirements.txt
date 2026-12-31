@@ -1,9 +1,8 @@
 Cython
 dacite
-glfw
 numpy
 pyyaml
-PySide6
+PySide6>=6.5
 
 # Packager for Windows
 # need to install on all platforms as it's part of seutp.py # ; sys_platform == 'win32'
