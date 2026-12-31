@@ -35,6 +35,7 @@ class TimeDist(widgets.MouseHelperWidget):
     CURSOR_WIDTH = 10 # scale?
     DEFAULT_WEIGHT = 100000 # relative height of a graph
     MIN_GRAPH_HEIGHT = 20 # smallest height a graph can be dragged to, before DPI scaling
+    MAX_Y_ZOOM = 1000 # limit on how far the Y axis can be scaled from the automatic range
 
     def __init__(self, dataView, lapView=None, state=None):
         super().__init__()
@@ -96,6 +97,8 @@ class TimeDist(widgets.MouseHelperWidget):
         self.addMouseHelperTop(self.channel_mouse_helpers)
         self.divider_mouse_helpers = []
         self.addMouseHelperTop(self.divider_mouse_helpers)
+        self.yaxis_mouse_helpers = []
+        self.addMouseHelperTop(self.yaxis_mouse_helpers)
 
         self.time_slip = QAction('Show Time Slip', self)
         self.time_slip.setCheckable(True)
@@ -125,9 +128,42 @@ class TimeDist(widgets.MouseHelperWidget):
         self.update()
 
     @staticmethod
-    def makeGroup(channel_list, weight=DEFAULT_WEIGHT):
-        '''Entry in channelGroups: the channels one graph shows, and its relative height.'''
-        return {'channels': channel_list, 'weight': weight}
+    def makeGroup(channel_list):
+        '''Entry in channelGroups, describing one graph:
+        channels: names of the channels it shows
+        weight: relative height
+        y_range: (min, max) of the Y axis, only present if overridden by the user'''
+        return {'channels': channel_list, 'weight': TimeDist.DEFAULT_WEIGHT}
+
+    def yaxisWheel(self, angle):
+        if not angle.y(): return
+        idx, auto_min, auto_max = self.getLastMouseHelperData('yaxis')
+        grp = self.channelGroups[idx]
+        y_min, y_max = grp.get('y_range', (auto_min, auto_max))
+        auto_span = auto_max - auto_min
+        span = (y_max - y_min) * 2 ** (angle.y() / 540)
+        span = max(auto_span / self.MAX_Y_ZOOM, min(auto_span * self.MAX_Y_ZOOM, span))
+        grp['y_range'] = (float(y_min), float(y_min + span))
+        self.update()
+
+    def yaxisCapture(self, absPos):
+        idx, auto_min, auto_max = self.getLastMouseHelperData('yaxis')
+        grp = self.channelGroups[idx]
+        y_min, y_max = grp.get('y_range', (auto_min, auto_max))
+        value_per_pixel = (y_max - y_min) / self.getLastMouseHelperData('yaxis_height')
+        return (grp, y_min, y_max, value_per_pixel)
+
+    def yaxisDrag(self, relPos, absPos, saved_state):
+        grp, y_min, y_max, value_per_pixel = saved_state
+        if not relPos.y() and 'y_range' not in grp: return # hasn't moved vertically yet
+        offset = relPos.y() * value_per_pixel
+        grp['y_range'] = (float(y_min + offset), float(y_max + offset))
+        self.update()
+
+    def yaxisReset(self, absPos):
+        grp = self.channelGroups[self.getLastMouseHelperData('yaxis')[0]]
+        grp.pop('y_range', None)
+        self.update()
 
     def dividerCapture(self, absPos):
         idx, weight_per_pixel, min_heights = self.getLastMouseHelperData('divider')
@@ -273,9 +309,10 @@ class TimeDist(widgets.MouseHelperWidget):
                 dec_pts = 3,
                 interpolate = True))
 
-    def paintGraph(self, gh, ph, y_offset, height, channel_list, graph_idx):
+    def paintGraph(self, gh, ph, y_offset, height, grp, graph_idx):
         '''Returns the height used by the channel labels.'''
         if not self.x_axis: return 0
+        channel_list = grp['channels']
         gh.graph_area = QRectF(gh.full_graph_area.left(), y_offset,
                                gh.full_graph_area.width(), height)
         # get laps
@@ -297,7 +334,20 @@ class TimeDist(widgets.MouseHelperWidget):
         dmax += diff * .03
         dmin -= diff * .03
         # construct y axis base and spacing
-        gh.setYAxis(dmin, dmax)
+        gh.setYAxis(*grp.get('y_range', (dmin, dmax)))
+        if channel_list:
+            self.yaxis_mouse_helpers.append(
+                widgets.MouseHelperItem(
+                    geometry=QRectF(0, y_offset, self.graph_x, height),
+                    cursor=Qt.OpenHandCursor,
+                    clicks=[widgets.MouseHelperClick(Qt.LeftButton,
+                                                     state_capture=self.yaxisCapture,
+                                                     move=self.yaxisDrag),
+                            widgets.MouseHelperClick(Qt.LeftButton, double=True,
+                                                     state_capture=self.yaxisReset)],
+                    wheel=self.yaxisWheel,
+                    yaxis=(graph_idx, dmin, dmax),
+                    yaxis_height=height))
 
         gh.paintXGrid()
         gh.paintYGrid()
@@ -325,7 +375,9 @@ class TimeDist(widgets.MouseHelperWidget):
                 search = self.x_axis.invert(max(ph.rect.right() + 0.5, self.graph_x)) + lap_base
                 end_idx = min(len(xa), bisect.bisect_right(xa, search) + 1)
                 xa = memoryview(np.round(self.x_axis.calc(np.subtract(xa[start_idx:end_idx], lap_base))).astype(int))
-                dv = np.round(gh.y_axis.calc(np.asarray(d.values[start_idx:end_idx]))).astype(int)
+                # Y axis overrides can put data far outside the graph, so clip to what Qt can handle.
+                dv = np.round(np.clip(gh.y_axis.calc(np.asarray(d.values[start_idx:end_idx])),
+                                      -1000000, 1000000)).astype(int)
                 dvd1 = dv.data
                 xa_uniqval, xa_uniqidx = np.unique(xa, return_index=True)
                 umin = np.minimum.reduceat(dv, xa_uniqidx)
@@ -409,7 +461,9 @@ class TimeDist(widgets.MouseHelperWidget):
                                         ph.size.width() - self.graph_x, 4)))
             if len(d.values):
                 main_val = d.interp(self.dataView.cursor2outTime(lap))
-                self.cursor_values.append(gh.y_axis.calc(main_val))
+                cursor_y = gh.y_axis.calc(main_val)
+                if y_offset <= cursor_y <= y_offset + height: # may not be, if Y axis is overridden
+                    self.cursor_values.append(cursor_y)
                 ph.painter.drawText(self.graph_x + 6 + self.channel_ind_width + self.channel_name_width, y,
                                     self.channel_value_width, fontMetrics.height(),
                                     Qt.AlignTop | Qt.AlignLeft | Qt.TextSingleLine,
@@ -594,6 +648,7 @@ class TimeDist(widgets.MouseHelperWidget):
         self.graph_mouse_helpers.clear()
         self.channel_mouse_helpers.clear()
         self.divider_mouse_helpers.clear()
+        self.yaxis_mouse_helpers.clear()
 
         # calculate X axis spacing
         self.x_axis = None
@@ -684,7 +739,7 @@ class TimeDist(widgets.MouseHelperWidget):
                            avail_height * weight_so_far // total_weight)
             # A small weight in a small window can round to nothing, which has no valid Y axis.
             label_height = self.paintGraph(gh, ph, last_cutoff, max(1, next_cutoff - last_cutoff),
-                                           grp['channels'], i)
+                                           grp, i)
             cutoffs.append(next_cutoff)
             min_heights.append(max(label_height, self.MIN_GRAPH_HEIGHT * ph.scale))
             last_cutoff = next_cutoff + separation
@@ -900,16 +955,16 @@ class TimeDist(widgets.MouseHelperWidget):
             grp = self.getEventMouseHelperData('graph_idx', e.posF())
             if grp is None:
                 return # Shouldn't happen
-            weight = self.DEFAULT_WEIGHT
+            new_grp = self.makeGroup([])
             if src_grp is not None:
                 src_grp.remove(channel)
                 if not src_grp:
-                    # moving an entire graph, so keep its size
-                    weight = self.channelGroups[self.current_channel[0]]['weight']
+                    # moving an entire graph, so keep its settings
+                    new_grp = {**self.channelGroups[self.current_channel[0]], 'channels': []}
                 if not src_grp and (grp[1] or grp[0] != self.current_channel[0]):
                     self.channelGroups[self.current_channel[0]] = None
             if grp[1]:
-                self.channelGroups.insert(grp[0], self.makeGroup([], weight))
+                self.channelGroups.insert(grp[0], new_grp)
             if not self.channelGroups:
                 self.channelGroups.append(self.makeGroup([])) # dropping into an empty graph
             grp = self.channelGroups[grp[0]]['channels']
