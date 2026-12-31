@@ -3,6 +3,7 @@
 
 from array import array
 from dataclasses import dataclass
+import datetime
 import sys
 import typing
 
@@ -31,6 +32,13 @@ class Lap:
     num: int
     start_time: int
     end_time: int
+
+def set_utc_time(metadata, t):
+    """Record the UTC time (naive datetime) of log time 0.
+
+    Only use this for GPS based times, not times from a computer's clock.
+    """
+    metadata['UTC Time'] = t.isoformat(' ', 'milliseconds')
 
 @dataclass(eq=False)
 class LogFile:

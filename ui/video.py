@@ -43,12 +43,21 @@ def estimate_lap_alignment(vname, lap):
     """Returns (video_alignment, video_rate) for LogRef."""
     try:
         video_time, rate = gpmf.MP4_estimate_clock(vname)
-        log_time = datetime.datetime.combine(
-            video_time.date(),
-            datetime.time.fromisoformat(lap.log.log.get_metadata()['Log Time']),
-            tzinfo=datetime.timezone.utc)
+        metadata = lap.log.log.get_metadata()
+        have_utc = 'UTC Time' in metadata
+        if have_utc:
+            log_time = datetime.datetime.fromisoformat(metadata['UTC Time']).replace(
+                tzinfo=datetime.timezone.utc)
+        else:
+            log_time = datetime.datetime.combine(
+                video_time.date(),
+                datetime.time.fromisoformat(metadata['Log Time']),
+                tzinfo=datetime.timezone.utc)
         delta = (log_time - video_time).total_seconds()
-        delta = (delta + 1800) % 3600 - 1800 # discard differences of +- hours to ignore tz
+        # Without UTC, discard differences of +- hours to ignore tz.  Also do so if
+        # they are implausibly far apart, since one of the dates must be wrong.
+        if not have_utc or abs(delta) > 12 * 3600:
+            delta = (delta + 1800) % 3600 - 1800
         return round(delta * rate * 1000), rate # convert to ms
     except:
         traceback.print_exc()

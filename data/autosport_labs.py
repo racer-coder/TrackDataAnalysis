@@ -3,6 +3,7 @@
 
 from array import array
 import csv
+import datetime
 import time
 
 import numpy as np
@@ -70,6 +71,14 @@ def AutosportLabs(fname, progress):
         tm = time.localtime(utc/1000)
         metadata['Log Date'] = '%02d/%02d/%d' % (tm.tm_mon, tm.tm_mday, tm.tm_year) # Yes I'm American
         metadata['Log Time'] = '%02d:%02d:%02d' % (tm.tm_hour, tm.tm_min, tm.tm_sec)
+
+        # Utc comes from GPS, so it is 0 until there is a lock.
+        utc = np.array(data['Utc'].values)
+        valid = utc > 1e12 # ms since 1970; 1e12 is in 2001
+        if valid.any():
+            start = np.median(utc[valid] - np.array(data['Utc'].timecodes)[valid])
+            base.set_utc_time(metadata, datetime.datetime(1970, 1, 1)
+                              + datetime.timedelta(milliseconds=float(start)))
 
     return base.LogFile(data,
                         laps,

@@ -2,6 +2,7 @@
 # Copyright 2024, Scott Smith.  MIT License (see LICENSE).
 
 from array import array
+import datetime
 
 import numpy as np
 
@@ -56,6 +57,7 @@ def VBOX(fname, progress):
     timecodes = (timecodes % 100 +
                  timecodes // 100 % 100 * 60 +
                  timecodes // 10000 * 3600)
+    start_time = float(timecodes[0]) # UTC, seconds since midnight
     timecodes = (timecodes - timecodes[0]) * 1000 # rebase to 0 and convert to ms
 
     channels = {}
@@ -107,6 +109,16 @@ def VBOX(fname, progress):
         v = groups[''][0].split(' ')
         metadata['Log Date'] = v[3] # reorder fields for US audience?
         metadata['Log Time'] = v[5]
+        try:
+            created = datetime.datetime.strptime(v[3] + ' ' + v[5], '%d/%m/%Y %H:%M:%S')
+        except ValueError:
+            pass
+        else:
+            # The header may be in local time, so the UTC date could be a day off from it.
+            utc = (datetime.datetime.combine(created.date(), datetime.time())
+                   + datetime.timedelta(seconds=start_time))
+            utc += datetime.timedelta(days=round((created - utc) / datetime.timedelta(days=1)))
+            base.set_utc_time(metadata, utc)
 
     return base.LogFile(channels,
                         laps,

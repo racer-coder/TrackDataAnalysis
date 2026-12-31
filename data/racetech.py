@@ -143,6 +143,8 @@ def data_storage_channel(data_view, d): # 55
     # subtract timecode for last date message
     end_time -= datetime.timedelta(milliseconds=int(data_view.ts_lookup(d)))
 
+    base.set_utc_time(data_view.metadata, end_time)
+
     # add timezone data
     end_time += datetime.timedelta(minutes=15*int(data_view.sliding_i8[d+8]))
 

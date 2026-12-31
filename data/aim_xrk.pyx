@@ -801,6 +801,7 @@ def AIMXRK(fname, progress):
     metadata = _get_metadata(data.messages)
     if data.utc_start_time:
         _fix_log_time(metadata, data.utc_start_time)
+        base.set_utc_time(metadata, data.utc_start_time)
 
     return base.LogFile(
         {ch.long_name: base.Channel(ch.timecodes,
