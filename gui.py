@@ -368,6 +368,10 @@ class MainWindow(QMainWindow):
         but = QPushButton('Remove directory')
         but.clicked.connect(rem_scan_dir)
         sdlayout.addWidget(but, 1, 1, 1, 1)
+        but = QPushButton('Clear metadata cache')
+        but.setToolTip('Discard all saved log file metadata and rescan the directories')
+        but.clicked.connect(self.datamgr.clear_metadata_cache)
+        sdlayout.addWidget(but, 2, 0, 1, 2)
 
         scandirbox = QGroupBox('Log file directories')
         scandirbox.setLayout(sdlayout)

@@ -174,7 +174,8 @@ class DataDockWidget(TempDockWidget):
         self.watcher = QFileSystemWatcher()
         self.watcher.directoryChanged.connect(self.add_watch_dir)
         self.add_watch.connect(self.add_watch_dir)
-        self.watchqueue = [] # order isn't important
+        # directories to scan, or None to clear the cache.  order isn't important
+        self.watchqueue = []
         self.watch_semaphore = threading.Semaphore(0)
         self.update_scan_dirs()
         threading.Thread(target = self.process_loop).start()
@@ -201,6 +202,11 @@ class DataDockWidget(TempDockWidget):
                     self.metadata_cache[obj['path']] = obj
         except: # pylint: disable=bare-except
             self.rewrite_metadata_cache()
+
+    def clear_metadata_cache(self):
+        # The scan thread owns the cache and its file, so have it do the actual clearing.
+        self.watchqueue.append(None)
+        self.watch_semaphore.release()
 
     def add_watch_dir(self, d):
         self.watcher.addPath(d)
@@ -237,6 +243,11 @@ class DataDockWidget(TempDockWidget):
 
         f = None
         todo = self.watchqueue.pop()
+        if todo is None: # request to clear the cache and rescan everything
+            self.metadata_cache = {}
+            self.rewrite_metadata_cache()
+            self.watchqueue.extend(self.scan_dirs)
+            return
 
         self.status_msg.emit('Scanning ' + todo)
         new_files = []
@@ -253,8 +264,8 @@ class DataDockWidget(TempDockWidget):
         self.prune_cache(todo, [fname for fname, _, _ in new_files] + new_dirs)
 
         for path, size, mtime in new_files:
-            if not self.keep_watching:
-                break
+            if not self.keep_watching or None in self.watchqueue:
+                break # shutting down, or about to clear the cache anyway
             if path in self.metadata_cache:
                 entry = self.metadata_cache[path]
                 if entry['size'] == size and entry['mtime'] == mtime:
