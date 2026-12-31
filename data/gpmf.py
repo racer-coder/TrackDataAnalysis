@@ -131,7 +131,7 @@ def type_date(d):
         #print(d)
         return datetime.datetime(2000 + int(d[0:2]), int(d[2:4]), int(d[4:6]),
                                  int(d[6:8]), int(d[8:10]), int(d[10:12]),
-                                 int(d[13:16]),
+                                 int(d[13:16]) * 1000, # ms to us
                                  tzinfo=datetime.timezone.utc)
     except:
         print('cannot parse date', d)
@@ -223,6 +223,10 @@ def KLV_parser(m):
         p += 8 + s * r + ((-s * r) & 3)
     return ret
 
+# Long videos have one payload per second, spread throughout the file, so
+# reading them all is slow.  An evenly spaced subset is enough for an estimate.
+MIN_START_TIME_SAMPLES = 400
+
 def MP4_estimate_start_time(fname):
     with open(fname, 'rb') as f:
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -231,14 +235,15 @@ def MP4_estimate_start_time(fname):
             except AttributeError:
                 pass # Windows
             ret = []
-            for p in parse_mp4(memoryview(m)):
+            payloads = parse_mp4(memoryview(m))
+            for p in payloads[::max(1, len(payloads) // MIN_START_TIME_SAMPLES)]:
                 for fc, d in KLV_parser(p.data)[0][1]:
                     if fc == 'STRM':
                         for fc2, d2 in d:
                             if fc2 == 'GPSU':
                                 if d2[0]:
                                     ret.append(d2[0] - datetime.timedelta(seconds=p.start_time))
-            p = None # drop last reference to mmap
+            p = payloads = None # drop last references to mmap
             if not ret:
                 return None
             ret.sort()
