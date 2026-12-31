@@ -246,6 +246,21 @@ def fit_clock(samples):
         drift = 0
     return statistics.median(o - drift * t for t, o in samples), drift
 
+def decode_gps9(strm, p):
+    """Returns a list of (video time, UTC time, fix) for the GPS9 samples in a payload."""
+    # Each sample is lat, long, alt, 2D speed, 3D speed, days since 2000,
+    # seconds since midnight, DOP, fix (0, 2 or 3).
+    scale = strm['SCAL']
+    samples = strm['GPS9']
+    # Samples are evenly spaced across the payload.
+    period = (p.end_time - p.start_time) / max(1, len(samples))
+    return [(p.start_time + i * period,
+             datetime.datetime(2000, 1, 1, tzinfo=datetime.timezone.utc)
+             + datetime.timedelta(days=v[5] / scale[5], seconds=v[6] / scale[6]),
+             v[8])
+            for i, v in enumerate(samples)
+            if 0 < v[5] / scale[5] < 36525] # ignore bogus dates
+
 def MP4_estimate_clock(fname):
     """Returns (UTC time at the start of the video, video seconds per GPS second),
     or None if there are no GPS timestamps."""
@@ -256,6 +271,7 @@ def MP4_estimate_clock(fname):
             except AttributeError:
                 pass # Windows
             ret = []
+            gps9 = []
             delays = []
             payloads = parse_mp4(memoryview(m))
             for p in payloads[::max(1, len(payloads) // MIN_START_TIME_SAMPLES)]:
@@ -265,12 +281,20 @@ def MP4_estimate_clock(fname):
                         # TIMO on the GPS stream would describe the GPS data, not the video
                         if 'TIMO' in strm and 'GPSU' not in strm:
                             delays.extend(strm['TIMO'])
+                        if 'GPS9' in strm:
+                            gps9.extend(decode_gps9(strm, p))
                         for fc2, d2 in d:
                             if fc2 == 'GPSU':
                                 if d2[0]:
                                     ret.append((p.start_time,
                                                 d2[0] - datetime.timedelta(seconds=p.start_time)))
             p = payloads = None # drop last references to mmap
+            if gps9:
+                # Hero 11, 13 and later.  Hero 11 also has GPSU, but GPS9 has a precise
+                # time for every sample, and doesn't need the TIMO correction.
+                locked = [g for g in gps9 if g[2]]
+                ret = [(t, utc - datetime.timedelta(seconds=t)) for t, utc, _ in locked or gps9]
+                delays = []
             if not ret:
                 return None
             base_line = statistics.median_high(r for _, r in ret)
