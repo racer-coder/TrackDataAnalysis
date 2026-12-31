@@ -121,7 +121,7 @@ class DataDockModel(FastTableModel):
         return self.laps[index.row()].present(index, self)
 
 class DataDockWidget(TempDockWidget):
-    metadata_ver = 1
+    metadata_ver = 2
     wake_watcher = Signal(str)
     status_msg = Signal(str)
     add_watch = Signal(str)
@@ -188,7 +188,7 @@ class DataDockWidget(TempDockWidget):
     def rewrite_metadata_cache(self):
         with open(self.metadata_fname, 'wt', encoding='utf-8') as f:
             f.write('%d\n' % self.metadata_ver)
-            for obj in self.metadata_cache.items():
+            for obj in self.metadata_cache.values():
                 f.write(json.dumps(obj) + '\n')
         self.watch_deleted = 0
 
@@ -276,6 +276,8 @@ class DataDockWidget(TempDockWidget):
                 try:
                     logref = state.LogRef(data.distance.DistanceWrapper(log))
                     logref.update_laps()
+                    if len(logref.laps) > 2: # otherwise we only have in/out laps
+                        log.metadata['Best Lap'] = state.format_time(logref.best_lap.duration())
                     venue = track.select_track(logref).name
                     log.metadata['Venue'] = venue
                 except: # pylint: disable=bare-except
@@ -327,7 +329,7 @@ class DataDockWidget(TempDockWidget):
         files.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
         files.setEditTriggers(files.EditTrigger.NoEditTriggers)
         dblist = [d for d in self.metadata_cache.values() if d['readable']]
-        collist = ['Log Date', 'Log Time', 'Venue', 'Driver']
+        collist = ['Log Date', 'Log Time', 'Venue', 'Driver', 'Best Lap']
         files.setRowCount(len(dblist))
         files.setColumnCount(len(collist))
         files.setHorizontalHeaderLabels(collist)
