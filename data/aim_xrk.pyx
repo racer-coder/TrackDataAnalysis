@@ -117,11 +117,14 @@ _decoders = {
 }
 
 _unit_map = {
+    0:  ('', 0),
     1:  ('%', 2),
     3:  ('G', 2),
     4:  ('deg', 1),
     5:  ('deg/s', 1),
     6:  ('', 0), # number
+    7:  ('m', 2), # not sure difference compared to 8, but ....
+    8:  ('m', 0), # showed up on one as 'm', but RS3 interpreted one of these channels as 'km'
     9:  ('Hz', 0),
     11: ('', 0), # number
     12: ('mm', 0),
@@ -137,6 +140,7 @@ _unit_map = {
     24: ('l/s', 0), # ? rs3 displayed 1l/h
     26: ('time?', 0),
     27: ('A', 0),
+    28: ('lm', 0), # ? showed up on some early MXL2 for the Luminosity channel
     30: ('lambda', 2),
     31: ('gear', 0),
     33: ('%', 2),
