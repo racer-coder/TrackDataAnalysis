@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import threading
+import time
 import traceback
 import typing
 
@@ -122,6 +123,7 @@ class DataDockModel(FastTableModel):
 
 class DataDockWidget(TempDockWidget):
     metadata_ver = 2
+    settle_time = 2 # seconds a file must go unchanged before we read it
     wake_watcher = Signal(str)
     status_msg = Signal(str)
     add_watch = Signal(str)
@@ -177,6 +179,9 @@ class DataDockWidget(TempDockWidget):
         # directories to scan, or None to clear the cache.  order isn't important
         self.watchqueue = []
         self.watch_semaphore = threading.Semaphore(0)
+        # FIFO of (path, (size, mtime), next check time) for files that may still be being written.
+        # The directory watcher doesn't say when a file's contents change, so we have to poll.
+        self.recheck = []
         self.update_scan_dirs()
         threading.Thread(target = self.process_loop).start()
 
@@ -224,7 +229,7 @@ class DataDockWidget(TempDockWidget):
             sys.setswitchinterval(0.005) # back to default, thanks GIL
             if not self.watchqueue:
                 self.prune_cache('', self.scan_dirs)
-                self.watch_semaphore.acquire()
+                self.watch_semaphore.acquire(timeout=self.settle_time if self.recheck else None)
 
     def prune_cache(self, prefix, keep_list):
         keep_list = sorted(keep_list)
@@ -239,12 +244,14 @@ class DataDockWidget(TempDockWidget):
             self.watch_deleted += 1
 
     def process_watch(self):
-        if not self.watchqueue: return
+        if not self.watchqueue:
+            self.recheck_files()
+            return
 
-        f = None
         todo = self.watchqueue.pop()
         if todo is None: # request to clear the cache and rescan everything
             self.metadata_cache = {}
+            self.recheck = []
             self.rewrite_metadata_cache()
             self.watchqueue.extend(self.scan_dirs)
             return
@@ -274,53 +281,75 @@ class DataDockWidget(TempDockWidget):
 
         self.prune_cache(todo, [fname for fname, _, _ in new_files] + new_dirs)
 
+        pending = {path for path, _, _ in self.recheck}
         for path, size, mtime in new_files:
-            if not self.keep_watching or None in self.watchqueue:
-                break # shutting down, or about to clear the cache anyway
-            if path in self.metadata_cache:
-                entry = self.metadata_cache[path]
-                if entry['size'] == size and entry['mtime'] == mtime:
-                    continue
-
-            builder = self.get_builder(path)
-            if not builder:
-                continue # not a file we care about
-
-            self.status_msg.emit('Reading ' + path)
-            try:
-                log = builder(path, None) # None means bg op
-                readable = True
-            except: # pylint: disable=bare-except
-                log = None
-                readable = False
-
-            if log:
-                try:
-                    logref = state.LogRef(data.distance.DistanceWrapper(log))
-                    logref.update_laps()
-                    if len(logref.laps) > 2: # otherwise we only have in/out laps
-                        log.metadata['Best Lap'] = state.format_time(logref.best_lap.duration())
-                    venue = track.select_track(logref).name
-                    log.metadata['Venue'] = venue
-                except: # pylint: disable=bare-except
-                    pass
-
-            metadata =  {'path': path,
-                         'size': size,
-                         'mtime': mtime,
-                         'readable': readable,
-                         'metadata': log.metadata if log else None}
-            self.metadata_cache[path] = metadata
-            if not f:
-                # rewrite the cache if there is enough garbage
-                if self.watch_deleted > len(self.metadata_cache):
-                    self.rewrite_metadata_cache()
-                f = open(self.metadata_fname, 'at', encoding='utf-8')
-            f.write(json.dumps(metadata) + '\n')
+            if (path not in pending and not self.is_cached(path, (size, mtime))
+                and self.get_builder(path)):
+                self.add_recheck(path, (size, mtime))
 
         self.status_msg.emit('')
-        if f:
-            f.close()
+
+    def is_cached(self, path, sig):
+        entry = self.metadata_cache.get(path)
+        return entry and (entry['size'], entry['mtime']) == sig
+
+    def add_recheck(self, path, sig):
+        self.recheck.append((path, sig, time.monotonic() + self.settle_time))
+
+    def recheck_files(self):
+        while (self.recheck and self.recheck[0][2] <= time.monotonic()
+               and self.keep_watching and not self.watchqueue):
+            path, old_sig, _ = self.recheck.pop(0)
+            try:
+                stat = os.stat(path)
+                sig = (stat.st_size, stat.st_mtime)
+                if self.is_cached(path, sig):
+                    continue
+                with open(path, 'rb'):
+                    pass # just checking that it isn't locked
+            except FileNotFoundError:
+                continue
+            except OSError: # probably locked
+                self.add_recheck(path, old_sig)
+                continue
+            if sig == old_sig:
+                self.read_metadata(path, sig)
+            else: # still changing
+                self.add_recheck(path, sig)
+
+    def read_metadata(self, path, sig):
+        self.status_msg.emit('Reading ' + path)
+        try:
+            log = self.get_builder(path)(path, None) # None means bg op
+            readable = True
+        except: # pylint: disable=bare-except
+            log = None
+            readable = False
+
+        if log:
+            try:
+                logref = state.LogRef(data.distance.DistanceWrapper(log))
+                logref.update_laps()
+                if len(logref.laps) > 2: # otherwise we only have in/out laps
+                    log.metadata['Best Lap'] = state.format_time(logref.best_lap.duration())
+                venue = track.select_track(logref).name
+                log.metadata['Venue'] = venue
+            except: # pylint: disable=bare-except
+                pass
+
+        metadata = {'path': path,
+                    'size': sig[0],
+                    'mtime': sig[1],
+                    'readable': readable,
+                    'metadata': log.metadata if log else None}
+        self.metadata_cache[path] = metadata
+        # rewrite the cache if there is enough garbage
+        if self.watch_deleted > len(self.metadata_cache):
+            self.rewrite_metadata_cache()
+        else:
+            with open(self.metadata_fname, 'at', encoding='utf-8') as f:
+                f.write(json.dumps(metadata) + '\n')
+        self.status_msg.emit('')
 
     def open_from_db(self):
         layout = QGridLayout()
