@@ -665,7 +665,7 @@ def _decode_sequence(s, progress=None):
     t3 = time.perf_counter()
     if t3-t1 > 0.1:
         # With progress, gps and group/ch run in parallel so their times overlap.
-        print('division: scan=%f, group/ch=%f, gps=%f%s, total=%f' %
+        print('division: scan=%.3f, group/ch=%.3f, gps=%.3f%s, total=%.3f' %
               (t2-t1, t4-t2, gps_time, ' (parallel)' if progress else '', t3-t1))
 
     return DataStream(
