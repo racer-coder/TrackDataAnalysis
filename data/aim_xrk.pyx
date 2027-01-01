@@ -254,7 +254,10 @@ def _decode_sequence(s, progress=None):
     ord_lt_h : cython.int = ord_lt + 256 * ord('h')
     ord_gt: cython.int = ord('>')
     len_s = len(s)
-    cdef vaccum[4] gc_data # [0]: G messages (groups) [1]: S messages (samples?) [2]: c messages (channels from expansion) [3]: M messages
+    # Cython never destroys C++ objects captured by nested functions, which would leak all of the
+    # data.  So keep the storage in a plain local, and only let the nested functions use gc_data.
+    cdef vaccum[4] gc_storage
+    cdef vaccum * gc_data = gc_storage # [0]: G messages (groups) [1]: S messages (samples?) [2]: c messages (channels from expansion) [3]: M messages
     time_offset = None
     last_time = None
     t1 = time.perf_counter()
@@ -522,8 +525,8 @@ def _decode_sequence(s, progress=None):
     assert pos == len(s)
     # quick scan through all the groups/channels for the first used timecode
     if channels:
-        # Both len(gc_data) and iterating over gc_data directly make Cython copy all of the data.
-        for gci in range(sizeof(gc_data) // sizeof(gc_data[0])):
+        # Both len(gc_storage) and iterating over gc_storage directly make Cython copy all of the data.
+        for gci in range(sizeof(gc_storage) // sizeof(gc_storage[0])):
             for di in range(gc_data[gci].size()):
                 if gc_data[gci][di].data.size():
                     tc = (gc_data[gci][di].timecodes[0]
@@ -547,6 +550,7 @@ def _decode_sequence(s, progress=None):
                                          strides=(data_p.add_helper-3,)) - time_offset
         for ch in g.channels:
             process_channel(channels[ch])
+        g.samples = None # points into gc_storage, which is freed when we return
 
     def process_channel(c):
         if c.long_name in _manual_decoders:
