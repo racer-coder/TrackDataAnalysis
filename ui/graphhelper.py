@@ -146,7 +146,8 @@ class GraphHelper:
             self.ph.painter.drawLine(self.graph_area.left(), y,
                                      self.graph_area.left() - (2 if i % 1 else 4), y)
 
-    def paintXAxis(self, x_axis=None, index=0, time_format=False, subtick=5):
+    def paintXAxis(self, x_axis=None, index=0, time_format=False, subtick=5, dec_pts=None):
+        # dec_pts is the number of decimals in the labels, or None to pick it from the tick spacing
         if not x_axis: x_axis = self.x_axis
         y_offset = self.full_graph_area.bottom() + 16 * self.ph.scale * index
 
@@ -161,7 +162,7 @@ class GraphHelper:
             exp -= 3
             formatter = '%.0f:%02d' if exp >= 0 else ('%%.0f:%%0%d.%df' % (3 - exp, -exp))
         else:
-            formatter = '%%.%df' % max(-exp, 0)
+            formatter = '%%.%df' % (max(-exp, 0) if dec_pts is None else dec_pts)
         atc = x_axis.tickVals()
         for tc, x in zip(atc, x_axis.calc(atc)):
             self.ph.painter.drawText(x - 100, y_offset + 4, 200, 50,

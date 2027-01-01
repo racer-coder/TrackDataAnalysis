@@ -504,7 +504,21 @@ class Histogram(widgets.MouseHelperWidget):
             y_max = max((np.sum(counts) for _, counts in bars), default=0)
         return y_max or (100 if percent else 1) # avoid an empty axis
 
-    def _paint_graph(self, ph, gh, histogram, is_last): # histogram is from _calc_bars
+    def _dec_pts(self, graph_idx):
+        """Returns the number of decimals for the X axis: the most of any channel in the graph."""
+        return max(self.data_view.get_channel_prop(ch).dec_pts
+                   for ch in self.channel_groups[graph_idx])
+
+    def _x_label_width(self, gh, histogram, graph_idx):
+        """Returns the width of the widest X axis label of a graph, in pixels."""
+        if histogram is None:
+            return 0
+        metrics = QtGui.QFontMetrics(gh.axis_font)
+        return max(metrics.horizontalAdvance(f"{edge:.{self._dec_pts(graph_idx)}f}")
+                   for edge in histogram[0])
+
+    def _paint_graph(self, ph, gh, histograms, graph_idx): # histograms are from _calc_bars
+        histogram = histograms[graph_idx]
         if histogram is None:
             ph.painter.setFont(gh.channel_font)
             ph.painter.setPen(QtGui.QColor(100, 100, 100))
@@ -527,13 +541,18 @@ class Histogram(widgets.MouseHelperWidget):
         else:
             self._paint_bars(ph, gh, bars)
 
-        # X-axis labels
+        # X-axis labels, with the same precision as the channels
+        label_width = self._x_label_width(gh, histogram, graph_idx)
         gh.x_axis.logical_tick_spacing *= math.ceil(
-            60 * ph.scale / (gh.x_axis.logical_tick_spacing * gh.x_axis.pixel_val_spacing))
-        if not is_last:
-            # Skip a label at the right edge, it would run into the first label of the next graph.
-            gh.x_axis.logical_max_val -= gh.x_axis.invertRelative(25 * ph.scale)
-        gh.paintXAxis(subtick=1)
+            max(60 * ph.scale, label_width + 10 * ph.scale)
+            / (gh.x_axis.logical_tick_spacing * gh.x_axis.pixel_val_spacing))
+        if graph_idx + 1 < len(histograms):
+            # Skip a label at the right edge if it could run into the first label of the next graph,
+            # which is centered on that graph's left edge, 10 pixels away.
+            next_width = self._x_label_width(gh, histograms[graph_idx + 1], graph_idx + 1)
+            margin = (label_width + next_width) / 2 - 5 * ph.scale
+            gh.x_axis.logical_max_val -= gh.x_axis.invertRelative(max(0, margin))
+        gh.paintXAxis(subtick=1, dec_pts=self._dec_pts(graph_idx))
 
     def paintEvent(self, e):
         ph = widgets.makePaintHelper(self, e)
@@ -577,7 +596,7 @@ class Histogram(widgets.MouseHelperWidget):
         y_max = self._calc_y_max([bar for hist in histograms if hist for bar in hist[1]])
 
         left = 0
-        for graph_idx, (histogram, label_size) in enumerate(zip(histograms, label_sizes)):
+        for graph_idx, label_size in enumerate(label_sizes):
             cell = QRectF(left, top, label_size * 50 * ph.scale + graph_width,
                           ph.size.height() - top)
             left = cell.right()
@@ -585,7 +604,7 @@ class Histogram(widgets.MouseHelperWidget):
             gh.setArea(cell, label_size, 1)
             gh.setYAxis(0, y_max)
 
-            self._paint_graph(ph, gh, histogram, graph_idx == len(histograms) - 1)
+            self._paint_graph(ph, gh, histograms, graph_idx)
             if graph_idx == 0 and any(histograms):
                 gh.paintYAxis()
             legend_box = self._paint_legend(ph, gh, graph_idx)
