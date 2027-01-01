@@ -153,9 +153,17 @@ def _sliding_ndarray(buf, typ):
     return np.ndarray(buffer=buf, dtype=typ,
                       shape=(len(buf) - array(typ).itemsize + 1,), strides=(1,))
 
-def _tokdec(s):
-    if s: return ord(s[0]) + 256 * _tokdec(s[1:])
-    return 0
+cdef extern from *:
+    """
+    #include <type_traits>
+    static constexpr unsigned int tokdec(const char *s) {
+        return *s ? (unsigned char)*s + 256 * tokdec(s + 1) : 0;
+    }
+    // constexpr only allows compile time evaluation, integral_constant requires it.
+    #define TOKDEC(s) (std::integral_constant<unsigned int, tokdec(s)>::value)
+    """
+    # Only works with string literals.
+    cython.uint _tokdec "TOKDEC" (const char * s)
 
 def _tokenc(i):
     s = ''
@@ -236,8 +244,6 @@ def _decode_sequence(s, progress=None):
     groups = []
     channels = []
     messages = {}
-    tok_GPS: cython.uint = _tokdec('GPS')
-    tok_GPS1: cython.uint = _tokdec('GPS1')
     progress_interval: cython.uint = 8_000_000
     next_progress: cython.uint = progress_interval
     pos: cython.uint = 0
@@ -253,7 +259,7 @@ def _decode_sequence(s, progress=None):
     ord_lt: cython.int = ord('<')
     ord_lt_h : cython.int = ord_lt + 256 * ord('h')
     ord_gt: cython.int = ord('>')
-    len_s = len(s)
+    len_s: cython.uint = len(s)
     # Cython never destroys C++ objects captured by nested functions, which would leak all of the
     # data.  So keep the storage in a plain local, and only let the nested functions use gc_data.
     cdef vaccum[4] gc_storage
@@ -369,7 +375,7 @@ def _decode_sequence(s, progress=None):
                     if show_all:
                         print('h%s' % (_tokenc(tok)))
 
-                    if tok == tok_GPS or tok == tok_GPS1:
+                    if tok == _tokdec('GPS') or tok == _tokdec('GPS1'):
                         # fast path common GPS messages
 
                         # certain old MXP firmware (and maybe others) would periodically butcher
