@@ -46,7 +46,7 @@ class ChannelSelect(QDialog):
 
         self.chlist = QListWidget()
         self.chlist.itemActivated.connect(self.accept)
-        self.chlist.addItems(sorted(data_view.channel_properties.keys()))
+        self.chlist.addItems(sorted(data_view.channel_properties.keys(), key=str.lower))
 
         bbox = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bbox.accepted.connect(self.accept)

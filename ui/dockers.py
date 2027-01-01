@@ -497,7 +497,7 @@ class ValuesDockWidget(TempDockWidget):
         acset = set(ac.channels()) if ac else set()
 
         allch = list(self.mainwindow.data_view.channel_properties.keys())
-        allch.sort()
+        allch.sort(key=str.lower)
 
         rows = []
         rowhide = []
@@ -524,7 +524,7 @@ class ValuesDockWidget(TempDockWidget):
         rowhide.append(False)
         rows.append(ValuesTableSection(self.model, 'Component/Graph'))
 
-        for ch in sorted(list(acset)):
+        for ch in sorted(acset, key=str.lower):
             rowhide.append(False)
             rows.append(ValuesTableChannel(True, self.model, dv, ch))
 
