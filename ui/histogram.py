@@ -471,13 +471,11 @@ class Histogram(widgets.MouseHelperWidget):
                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                             f"{self.DATA_RANGES[self.data_range]}: {samples:,} samples")
 
-    def _paint_graph(self, ph, gh, data):
+    def _calc_bars(self, data):
+        """Returns (bin edges, [(color, bar heights)]) for a graph, or None without distance data."""
         _, over_distance, percent = self.Y_UNITS[self.y_units]
         if over_distance and data and not any(np.any(weights) for _, _, _, weights in data):
-            ph.painter.setFont(gh.channel_font)
-            ph.painter.setPen(QtGui.QColor(100, 100, 100))
-            ph.painter.drawText(gh.graph_area, Qt.AlignmentFlag.AlignCenter, "No distance data")
-            return
+            return None
 
         # Calculate histogram boundaries based on min/max of all the data.  Use 64-bit floats, since
         # 32-bit edges can collapse into zero width bins when the data barely varies.
@@ -492,16 +490,27 @@ class Histogram(widgets.MouseHelperWidget):
             if percent:
                 counts = counts * (100. / (np.sum(counts) or 1))
             bars.append((color, counts))
+        return bin_edges, bars
 
-        # Y Axis scaling.  Cumulative bars reach the total, so they always need the full range.
+    def _calc_y_max(self, bars):
+        """Returns the top of the Y axis, given the bars of all the graphs."""
+        _, _, percent = self.Y_UNITS[self.y_units]
+        # Cumulative bars reach the total, so they always need the full range.
         if self.auto_scale and not self.cumulative.isChecked():
             y_max = max((np.max(counts) for _, counts in bars), default=0)
         elif percent:
             y_max = 100
         else:
             y_max = max((np.sum(counts) for _, counts in bars), default=0)
-        y_max = y_max or (100 if percent else 1) # avoid an empty axis
-        gh.setYAxis(0, y_max)
+        return y_max or (100 if percent else 1) # avoid an empty axis
+
+    def _paint_graph(self, ph, gh, histogram, is_last): # histogram is from _calc_bars
+        if histogram is None:
+            ph.painter.setFont(gh.channel_font)
+            ph.painter.setPen(QtGui.QColor(100, 100, 100))
+            ph.painter.drawText(gh.graph_area, Qt.AlignmentFlag.AlignCenter, "No distance data")
+            return
+        bin_edges, bars = histogram
 
         # Custom built X axis using bins
         gh.x_axis = graphhelper.AxisGrid(bin_edges[0], bin_edges[-1], bin_edges[1] - bin_edges[0],
@@ -521,8 +530,10 @@ class Histogram(widgets.MouseHelperWidget):
         # X-axis labels
         gh.x_axis.logical_tick_spacing *= math.ceil(
             60 * ph.scale / (gh.x_axis.logical_tick_spacing * gh.x_axis.pixel_val_spacing))
+        if not is_last:
+            # Skip a label at the right edge, it would run into the first label of the next graph.
+            gh.x_axis.logical_max_val -= gh.x_axis.invertRelative(25 * ph.scale)
         gh.paintXAxis(subtick=1)
-        gh.paintYAxis()
 
     def paintEvent(self, e):
         ph = widgets.makePaintHelper(self, e)
@@ -554,24 +565,29 @@ class Histogram(widgets.MouseHelperWidget):
         top = (QtGui.QFontMetrics(graphhelper.GraphHelper(self, ph).axis_font).height()
                + 4 * ph.scale)
 
-        # Room for the Y axis labels, in units of 50 pixels.  Only the first graph has a title.
-        label_sizes = [1] + [.8] * (len(self.channel_groups) - 1)
+        # Room to the left of each graph, in units of 50 pixels.  The first graph has the Y axis,
+        # the others just have a small gap.
+        label_sizes = [1] + [.2] * (len(self.channel_groups) - 1)
         graph_width = max(20 * ph.scale, # too narrow to be useful, but still has a valid axis
                           (ph.size.width() - sum(label_sizes) * 50 * ph.scale) / len(label_sizes))
 
-        note_data = []
+        # All the graphs share the Y axis, so calculate everything before painting.
+        datasets = [list(self._datasets(channel_list)) for channel_list in self.channel_groups]
+        histograms = [self._calc_bars(data) for data in datasets]
+        y_max = self._calc_y_max([bar for hist in histograms if hist for bar in hist[1]])
+
         left = 0
-        for graph_idx, (channel_list, label_size) in enumerate(zip(self.channel_groups,
-                                                                   label_sizes)):
+        for graph_idx, (histogram, label_size) in enumerate(zip(histograms, label_sizes)):
             cell = QRectF(left, top, label_size * 50 * ph.scale + graph_width,
                           ph.size.height() - top)
             left = cell.right()
             gh = graphhelper.GraphHelper(self, ph)
             gh.setArea(cell, label_size, 1)
+            gh.setYAxis(0, y_max)
 
-            data = list(self._datasets(channel_list))
-            note_data = note_data or data
-            self._paint_graph(ph, gh, data)
+            self._paint_graph(ph, gh, histogram, graph_idx == len(histograms) - 1)
+            if graph_idx == 0 and any(histograms):
+                gh.paintYAxis()
             legend_box = self._paint_legend(ph, gh, graph_idx)
             gh.paintGraphFrame()
             self._add_drop_zones(ph, gh, cell, legend_box, graph_idx)
@@ -579,4 +595,4 @@ class Histogram(widgets.MouseHelperWidget):
                 first_gh = gh
 
         first_gh.paintYLabel(self.Y_UNITS[self.y_units][0])
-        self._paint_range_note(ph, first_gh, note_data)
+        self._paint_range_note(ph, first_gh, next(filter(None, datasets), []))
