@@ -172,6 +172,26 @@ def _tokenc(i):
         i >>= 8
     return s
 
+cdef extern from *:
+    """
+    #include <algorithm>
+    // Make room for n more elements.  pos/end is how much of the file has been read so far, used to
+    // guess the final size and avoid repeated reallocation.
+    template <class T> static inline void vec_grow(std::vector<T> &v, size_t n, size_t pos, size_t end) {
+        size_t need = v.size() + n;
+        if (need > v.capacity())
+            v.reserve(std::max(2 * need, (size_t)(need * 1.05 * end / pos)) + 64);
+    }
+    static inline void vec_append(std::vector<unsigned char> &v, const unsigned char *first,
+                                  const unsigned char *last, size_t pos, size_t end) {
+        vec_grow(v, last - first, pos, end);
+        v.insert(v.end(), first, last);
+    }
+    """
+    void vec_grow[T](vector[T] & v, size_t n, size_t pos, size_t end) except +
+    void vec_append(vector[cython.uchar] & v, const cython.uchar * first,
+                    const cython.uchar * last, size_t pos, size_t end) except +
+
 accum = cython.struct(
     last_timecode=cython.int,
     add_helper=cython.ushort,
@@ -296,8 +316,7 @@ def _decode_sequence(s, progress=None):
                     if msg.s.timecode > data_p.last_timecode:
                         data_p.last_timecode = msg.s.timecode
                         current_timecode = msg.s.timecode
-                        data_p.data.insert(data_p.data.end(),
-                                           <const cython.uchar *>&msg.s.timecode, last)
+                        vec_append(data_p.data, <const cython.uchar *>&msg.s.timecode, last, pos, len_s)
                 elif typ == ord_op_M:
                     data_p = &gc_data[3][msg.s.index]
                     if data_p >= &dereference(gc_data[3].end()):
@@ -316,10 +335,10 @@ def _decode_sequence(s, progress=None):
                         data_p.last_timecode = msg.s.timecode + (msg.s.count-1) * data_p.Mms
                         current_timecode = msg.s.timecode
                         m_tc : cython.int
+                        vec_grow(data_p.timecodes, msg.s.count, pos, len_s)
                         for m_tc in range(msg.s.count):
-                            data_p.timecodes.push_back(msg.s.timecode + m_tc * data_p.Mms)
-                        data_p.data.insert(data_p.data.end(),
-                                           &sv[oldpos+10], &sv[pos])
+                            data_p.timecodes.emplace_back(msg.s.timecode + m_tc * data_p.Mms)
+                        vec_append(data_p.data, &sv[oldpos+10], &sv[pos], pos, len_s)
                     pos += 1
                 elif typ == ord_op_c:
                     assert msg.c.unk1 == 0, '%x' % msg.c.unk1
@@ -340,8 +359,7 @@ def _decode_sequence(s, progress=None):
                     if msg.c.timecode > data_p.last_timecode:
                         data_p.last_timecode = msg.c.timecode
                         current_timecode = msg.c.timecode
-                        data_p.data.insert(data_p.data.end(),
-                                           <const cython.uchar *>&msg.c.timecode, last)
+                        vec_append(data_p.data, <const cython.uchar *>&msg.c.timecode, last, pos, len_s)
                 elif typ == ord_lt_h:
                     if pos > next_progress:
                         next_progress += progress_interval
