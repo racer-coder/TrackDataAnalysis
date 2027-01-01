@@ -460,16 +460,19 @@ class Histogram(widgets.MouseHelperWidget):
                 widgets.MouseHelperItem(geometry=QRectF(x1, 0, x2 - x1, ph.size.height()),
                                         drop_target=target, drop_rect=indicator))
 
-    def _paint_range_note(self, ph, gh, data):
-        """Describe the data range and sample count, above the first graph."""
-        # Count samples for the first channel that has data, across all of its laps
-        samples = sum(len(values) for ch, _, values, _ in data if ch == data[0][0])
+    def _paint_note(self, ph, gh, data, graph_idx):
+        """Show the sample count above a graph, and for the first graph also the data range."""
+        # Count samples for the first channel, across all of its laps
+        first_channel = self.channel_groups[graph_idx][0]
+        samples = sum(len(values) for ch, _, values, _ in data if ch == first_channel)
+        note = f"{samples:,} samples"
+        if graph_idx == 0:
+            note = f"{self.DATA_RANGES[self.data_range]}: {note}"
         ph.painter.setFont(gh.axis_font)
         ph.painter.setPen(gh.axis_pen)
         ph.painter.drawText(QRectF(gh.graph_area.left(), 0,
-                                   ph.size.width() - gh.graph_area.left(), gh.graph_area.top()),
-                            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                            f"{self.DATA_RANGES[self.data_range]}: {samples:,} samples")
+                                   gh.graph_area.width(), gh.graph_area.top()),
+                            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, note)
 
     def _calc_bars(self, data):
         """Returns (bin edges, [(color, bar heights)]) for a graph, or None without distance data."""
@@ -580,7 +583,7 @@ class Histogram(widgets.MouseHelperWidget):
         self.lookupCursor()
 
     def _paint_graphs(self, ph):
-        # Leave room at the top for the data range note
+        # Leave room at the top for the notes
         top = (QtGui.QFontMetrics(graphhelper.GraphHelper(self, ph).axis_font).height()
                + 4 * ph.scale)
 
@@ -609,9 +612,9 @@ class Histogram(widgets.MouseHelperWidget):
                 gh.paintYAxis()
             legend_box = self._paint_legend(ph, gh, graph_idx)
             gh.paintGraphFrame()
+            self._paint_note(ph, gh, datasets[graph_idx], graph_idx)
             self._add_drop_zones(ph, gh, cell, legend_box, graph_idx)
             if graph_idx == 0:
                 first_gh = gh
 
         first_gh.paintYLabel(self.Y_UNITS[self.y_units][0])
-        self._paint_range_note(ph, first_gh, next(filter(None, datasets), []))
