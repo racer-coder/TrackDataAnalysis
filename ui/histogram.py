@@ -368,17 +368,16 @@ class Histogram(widgets.MouseHelperWidget):
 
             total = 0
             for bi, count in enumerate(counts):
-                if count == 0:
-                    continue
                 total += count
                 bx = gh.graph_area.left() + (bi * n_channels + ci) * bar_spacing
-                if self.cumulative.isChecked(): # behind the regular bar
+                if total and self.cumulative.isChecked(): # behind the regular bar
                     ph.painter.fillRect(QRectF(QPointF(bx, gh.y_axis.calc(total)),
                                                QPointF(bx + bar_width, gh.graph_area.bottom())),
                                         cumulative_color)
-                ph.painter.fillRect(QRectF(QPointF(bx, gh.y_axis.calc(count)),
-                                           QPointF(bx + bar_width, gh.graph_area.bottom())),
-                                    alpha_color)
+                if count:
+                    ph.painter.fillRect(QRectF(QPointF(bx, gh.y_axis.calc(count)),
+                                               QPointF(bx + bar_width, gh.graph_area.bottom())),
+                                        alpha_color)
 
     def _paint_lines(self, ph, gh, bars):
         # One point in the middle of each bin, extended flat to the edges of the graph.
