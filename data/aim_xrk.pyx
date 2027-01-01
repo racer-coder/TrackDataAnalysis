@@ -167,7 +167,9 @@ cdef extern from *:
     #define TOKDEC(s) (std::integral_constant<unsigned int, tokdec(s)>::value)
     """
     # Only works with string literals.
-    cython.uint _tokdec "TOKDEC" (const char * s)
+    # Deliberately not const: for const char *, newer Cython passes a (non-constexpr)
+    # variable instead of the literal itself, which breaks compile time evaluation.
+    cython.uint _tokdec "TOKDEC" (char * s)
 
 def _tokenc(i):
     s = ''
