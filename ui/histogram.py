@@ -12,26 +12,18 @@ from PySide6 import QtGui
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtWidgets import (
     QApplication,
-    QButtonGroup,
     QCheckBox,
-    QDialog,
-    QDialogButtonBox,
-    QFormLayout,
-    QGridLayout,
-    QGroupBox,
-    QMenu,
-    QRadioButton,
     QSpinBox,
-    QVBoxLayout,
 )
 
 from . import channels
 from . import graphhelper
+from . import graphsettings
 from . import state
 from . import widgets
 
 
-class Histogram(widgets.MouseHelperWidget):
+class Histogram(graphsettings.GraphSettingsWidget):
     """Component showing histogram of channel data distribution."""
 
     DEFAULT_BINS = 30
@@ -45,20 +37,12 @@ class Histogram(widgets.MouseHelperWidget):
         'distance': ('Distance (m)', True, False),
     }
 
-    # Which part of the log to include: {saved name: label}
-    DATA_RANGES = {
-        'zoom': 'Zoomed window',
-        'lap': 'Full lap',
-        'session': 'Full session',
-    }
-
     # Two way choices: {setting: label}
     LINES_CHOICES = {False: 'Bars', True: 'Lines'} # use_lines
     SCALE_CHOICES = {False: 'Full range', True: 'Highest value'} # auto_scale
 
     def __init__(self, data_view, state=None):
-        super().__init__()
-        self.data_view = data_view
+        super().__init__(data_view, state)
         # Channels in each graph.  The graphs are drawn side by side.
         groups = state.get('channels', []) if state else []
         if groups and isinstance(groups[0], str):
@@ -66,20 +50,13 @@ class Histogram(widgets.MouseHelperWidget):
         self.channel_groups = [list(grp) for grp in groups]
         self.num_bins = state.get('num_bins', self.DEFAULT_BINS) if state else self.DEFAULT_BINS
         self.y_units = state.get('y_units', 'time_percent') if state else 'time_percent'
-        self.data_range = state.get('data_range', 'lap') if state else 'lap'
         # Scale the Y axis to the highest bar, instead of the full range (100% or the total)
         self.auto_scale = bool(state and state.get('auto_scale', False))
         self.use_lines = bool(state and state.get('use_lines', False)) # instead of bars
         self.setMinimumSize(200, 100)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
 
-        properties = QtGui.QAction('Properties...', self)
-        properties.triggered.connect(self.edit_properties)
-        self.addAction(properties)
-        separator = QtGui.QAction(self)
-        separator.setSeparator(True)
-        self.addAction(separator)
-        self.menu_updaters = [] # functions that make the menu match the current settings
+        self._add_properties_action(self.edit_properties)
         self._add_choice_menu('Data range', 'data_range', self.DATA_RANGES)
         self._add_choice_menu('Y axis units', 'y_units', self._unit_labels())
         self._add_switch_action('Y axis scale', 'auto_scale', self.SCALE_CHOICES)
@@ -102,37 +79,6 @@ class Histogram(widgets.MouseHelperWidget):
 
     def _unit_labels(self):
         return {name: label for name, (label, _, _) in self.Y_UNITS.items()}
-
-    def _settings_changed(self):
-        for updater in self.menu_updaters:
-            updater()
-        self.update()
-
-    def _change_setting(self, attr, value):
-        setattr(self, attr, value)
-        self._settings_changed()
-
-    def _add_choice_menu(self, title, attr, choices): # choices is {value: label}
-        """Add a submenu to the context menu, to pick the value of a setting."""
-        menu = QMenu(title, self)
-        group = QtGui.QActionGroup(menu)
-        actions = {}
-        for value, label in choices.items():
-            action = QtGui.QAction(label, group)
-            action.setCheckable(True)
-            action.triggered.connect(lambda _, value=value: self._change_setting(attr, value))
-            menu.addAction(action)
-            actions[value] = action
-        self.addAction(menu.menuAction())
-        self.menu_updaters.append(lambda: actions[getattr(self, attr)].setChecked(True))
-
-    def _add_switch_action(self, title, attr, choices): # choices is {bool: label}
-        """Add a context menu item that switches to the other value of a two way setting."""
-        action = QtGui.QAction(self)
-        action.triggered.connect(lambda: self._change_setting(attr, not getattr(self, attr)))
-        self.addAction(action)
-        self.menu_updaters.append(
-            lambda: action.setText(f'Change {title} to {choices[not getattr(self, attr)]}'))
 
     def save_state(self):
         return {
@@ -229,54 +175,26 @@ class Histogram(widgets.MouseHelperWidget):
         self.update()
 
     def edit_properties(self):
-        dia = QDialog()
-        dia.setWindowTitle('Histogram properties')
-        layout = QVBoxLayout(dia)
+        dia = graphsettings.PropertiesDialog('Histogram properties', lambda: apply())
 
-        def add_box(title):
-            box = QGroupBox(title)
-            layout.addWidget(box)
-            return QFormLayout(box)
-
-        def add_radios(form, title, choices, current, columns): # choices is {value: label}
-            # Without explicit groups, all the radio buttons in a box are mutually exclusive.
-            group = QButtonGroup(dia)
-            grid = QGridLayout()
-            radios = {}
-            for idx, (value, label) in enumerate(choices.items()):
-                radio = QRadioButton(label)
-                radio.setChecked(value == current)
-                group.addButton(radio)
-                grid.addWidget(radio, idx // columns, idx % columns)
-                radios[value] = radio
-            if title:
-                form.addRow(title, grid)
-            else:
-                form.addRow(grid)
-            group.buttonClicked.connect(lambda _: apply())
-            return lambda: next(value for value, radio in radios.items() if radio.isChecked())
-
-        box = add_box('Data')
-        get_range = add_radios(box, 'Range', self.DATA_RANGES, self.data_range, 1)
+        box = dia.add_box('Data')
+        get_range = dia.add_radios(box, 'Range', self.DATA_RANGES, self.data_range, 1)
         bins_spin = QSpinBox()
         bins_spin.setRange(1, self.MAX_BINS)
         bins_spin.setValue(self.num_bins)
         box.addRow('Number of bins', bins_spin)
 
-        box = add_box('Y axis')
-        get_units = add_radios(box, 'Units', self._unit_labels(), self.y_units, 2)
-        get_scale = add_radios(box, 'Scale', self.SCALE_CHOICES, self.auto_scale, 2)
+        box = dia.add_box('Y axis')
+        get_units = dia.add_radios(box, 'Units', self._unit_labels(), self.y_units, 2)
+        get_scale = dia.add_radios(box, 'Scale', self.SCALE_CHOICES, self.auto_scale, 2)
 
-        box = add_box('Appearance')
-        get_lines = add_radios(box, 'Style', self.LINES_CHOICES, self.use_lines, 2)
+        box = dia.add_box('Appearance')
+        get_lines = dia.add_radios(box, 'Style', self.LINES_CHOICES, self.use_lines, 2)
         cumulative_check = QCheckBox(self.cumulative.text())
         cumulative_check.setChecked(self.cumulative.isChecked())
         box.addRow(cumulative_check)
 
-        bbox = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bbox.accepted.connect(dia.accept)
-        bbox.rejected.connect(dia.reject)
-        layout.addWidget(bbox)
+        dia.add_buttons()
 
         # Apply changes as they are made, and put the old settings back on cancel.
         def apply():
@@ -300,27 +218,9 @@ class Histogram(widgets.MouseHelperWidget):
             self.cumulative.setChecked(old_cumulative)
             self._settings_changed()
 
-    def _time_range(self, lap):
-        """Returns the (start, end) session time to include for the lap."""
-        if self.data_range == 'session':
-            return (-math.inf, math.inf)
-        if self.data_range == 'lap':
-            return (lap.start.time, lap.end.time)
-        # Same window as the time/distance graphs, including the lap's offset
-        dv = self.data_view
-        start = dv.getTDValue(dv.zoom_window[0])
-        return (dv.offMode2outTime(lap, start),
-                dv.offMode2outTime(lap, start + dv.windowSize2Mode()))
-
     def _datasets(self, channel_list):
         _, over_distance, _ = self.Y_UNITS[self.y_units]
-        laps = self.data_view.get_laps()
-        if self.data_range == 'session':
-            # Laps from the same log would all show the same data, so only keep the first of each.
-            first_laps = {}
-            for entry in laps:
-                first_laps.setdefault(entry[0].log, entry)
-            laps = list(first_laps.values())
+        laps = self._range_laps()
 
         for ch in channel_list:
             for lap, color, idx in laps:

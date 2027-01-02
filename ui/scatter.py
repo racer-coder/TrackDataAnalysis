@@ -4,6 +4,7 @@
 """XY Scatter plot: plot two channels against each other."""
 
 import bisect
+import math
 
 import numpy as np
 
@@ -12,19 +13,26 @@ from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
 
 from . import channels
 from . import graphhelper
+from . import graphsettings
 from . import state
 from . import widgets
 
 
-class Scatter(widgets.MouseHelperWidget):
+class Scatter(graphsettings.GraphSettingsWidget):
     """Component showing XY scatter plot of two channels."""
 
+    # Roughly how many samples to plot from each selected lap, or from each log's whole session if
+    # that's the data range.  Anything with at least twice as many is thinned out.
+    MAX_SAMPLES = 10000
+
     def __init__(self, data_view, state=None):
-        super().__init__()
-        self.data_view = data_view
+        super().__init__(data_view, state)
         self.channel_list = list(state['channels']) if state and 'channels' in state else []
         self.setMinimumSize(200, 100)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+        self._add_properties_action(self.edit_properties)
+        self._add_choice_menu('Data range', 'data_range', self.DATA_RANGES)
+        self._settings_changed()
         data_view.values_change.connect(self.update)
 
     def save_state(self):
@@ -32,6 +40,7 @@ class Scatter(widgets.MouseHelperWidget):
             'type': 'scatter',
             'base': self.parentWidget().save_state(),
             'channels': self.channel_list,
+            'data_range': self.data_range,
         }
 
     def channels(self):
@@ -47,6 +56,73 @@ class Scatter(widgets.MouseHelperWidget):
 
     def updateCursor(self, old_cursor):
         self.update() # can we be more efficient?
+
+    def edit_properties(self):
+        # Apply changes as they are made, and put the old settings back on cancel.
+        def apply():
+            self._change_setting('data_range', get_range())
+
+        dia = graphsettings.PropertiesDialog('XY Scatter properties', apply)
+        get_range = dia.add_radios(dia.add_box('Data'), 'Range', self.DATA_RANGES,
+                                   self.data_range, 1)
+        dia.add_buttons()
+
+        old_range = self.data_range
+        if not dia.exec():
+            self._change_setting('data_range', old_range)
+
+    def _datasets(self):
+        """Returns ([(Y channel colors, [(X values, Y values) or None per Y channel])], # samples).
+
+        Without any valid points, a Y channel has None instead of the values."""
+        data = []
+        total = 0
+        # Traverse laps in reverse order so main lap is on top
+        for lap, color, idx in self._range_laps()[::-1]:
+            cds = [self.data_view.get_channel_data(lap, ch) for ch in self.channel_list]
+            start_time, end_time = self._time_range(lap)
+            start_idx = bisect.bisect_left(cds[0].timecodes, start_time)
+            end_idx = bisect.bisect_right(cds[0].timecodes, end_time)
+            if start_idx >= end_idx:
+                continue
+
+            vals_x = np.asarray(cds[0].values[start_idx:end_idx])
+            total += np.count_nonzero(np.isfinite(vals_x))
+            step = max(1, len(vals_x) // self.MAX_SAMPLES)
+            vals_x = vals_x[::step]
+            timecodes = np.asarray(cds[0].timecodes[start_idx:end_idx])[::step]
+
+            points = []
+            for cd in cds[1:]:
+                points.append(None)
+                if len(cd.values) == 0:
+                    continue
+                # Align on timecodes: interpolate Y onto X timecodes
+                vals_y = np.interp(timecodes, cd.timecodes, cd.values)
+                selector = np.isfinite(vals_x) & np.isfinite(vals_y)
+                if np.any(selector):
+                    points[-1] = (vals_x[selector], vals_y[selector])
+            data.append(([color if idx != 1 else channels.colors[cd.color] for cd in cds[1:]],
+                         points))
+        return data, total
+
+    def _cursor_values(self, lap):
+        """Returns the value of each channel at the cursor, or None where there isn't any."""
+        time = self.data_view.cursor2outTime(lap)
+        vals = [self.data_view.get_channel_data(lap, ch).interp(time) for ch in self.channel_list]
+        return [val if val is not None and math.isfinite(val) else None for val in vals]
+
+    def _paint_note(self, ph, gh, data, total):
+        """Show the data range and sample count above the graph."""
+        # Count samples for the first Y channel, across all of its laps
+        shown = sum(len(points[0][0]) for _, points in data if points[0])
+        count = f"{total:,}" if shown == total else f"{shown:,} of {total:,}"
+        ph.painter.setFont(gh.axis_font)
+        ph.painter.setPen(gh.axis_pen)
+        ph.painter.drawText(QRectF(gh.graph_area.left(), 0,
+                                   gh.graph_area.width(), gh.graph_area.top()),
+                            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                            f"{self.DATA_RANGES[self.data_range]}: {count} samples")
 
     def paintEvent(self, e):
         ph = widgets.makePaintHelper(self, e)
@@ -75,51 +151,32 @@ class Scatter(widgets.MouseHelperWidget):
             ph.painter.drawText(ph.rect, Qt.AlignmentFlag.AlignCenter, msg)
             return
 
-        data = []
-        ref_data = None
-        alt_data = None
-        # Traverse laps in reverse order so main lap is on top, also
-        # cds will represent the reference lap.
-        for lap, color, idx in self.data_view.get_laps()[::-1]:
-            cds = [self.data_view.get_channel_data(lap, ch) for ch in self.channel_list]
-            if cds[0] is None:
-                continue # Need X axis
-
-            # Prune data to just the lap in question
-            start_idx = bisect.bisect_left(cds[0].timecodes, lap.start.time)
-            end_idx = bisect.bisect_right(cds[0].timecodes, lap.end.time)
-
-            if start_idx == end_idx:
-                continue
-
-            # Align on timecodes: interpolate Y onto X timecodes
-            step = max(1, (end_idx - start_idx) // 10000)
-            vals_x = cds[0].values[start_idx:end_idx:step]
-
-            data.append(([color if idx != 1 else channels.colors[cd.color]
-                          for cd in cds[1:]],
-                         vals_x,
-                         [np.interp(cds[0].timecodes[start_idx:end_idx:step],
-                                    cd.timecodes, cd.values)
-                          if cd.values is not None and len(cd.values) > 0 else None
-                          for cd in cds[1:]],
-                         [cd.interp(self.data_view.cursor2outTime(lap))
-                          if cd.values is not None and len(cd.values) > 0 else None
-                          for cd in cds]))
-            if idx == 1: ref_data = data[-1]
-            if idx == 2: alt_data = data[-1]
-
-        if not data:
+        data, total = self._datasets()
+        all_points = [points for _, lap_points in data for points in lap_points if points]
+        if not all_points:
+            ph.painter.setPen(QtGui.QColor(100, 100, 100))
+            ph.painter.drawText(ph.rect, Qt.AlignmentFlag.AlignCenter, "No data in this range")
             return
 
-        gh.setXAxis(min(np.min(vals_x) for _, vals_x, _, _ in data),
-                    max(np.max(vals_x) for _, vals_x, _, _ in data))
-        gh.setYAxis(min([np.min(vals_y) for _, _, vals, _ in data
-                         for vals_y in vals if vals_y is not None],
-                        default=0),
-                    max([np.max(vals_y) for _, _, vals, _ in data
-                         for vals_y in vals if vals_y is not None],
-                        default=0))
+        # The cursors always include every lap, even if laps share their dots.
+        cursors = []
+        ref_vals = None
+        alt_vals = None
+        for lap, color, idx in dv.get_laps()[::-1]:
+            # cds will represent the reference lap, since it's last
+            cds = [dv.get_channel_data(lap, ch) for ch in self.channel_list]
+            vals = self._cursor_values(lap)
+            if vals[0] is None:
+                continue # Need X axis
+            cursors.append(([color if idx != 1 else channels.colors[cd.color] for cd in cds[1:]],
+                            vals))
+            if idx == 1: ref_vals = vals
+            if idx == 2: alt_vals = vals
+
+        gh.setXAxis(min(np.min(vals_x) for vals_x, _ in all_points),
+                    max(np.max(vals_x) for vals_x, _ in all_points))
+        gh.setYAxis(min(np.min(vals_y) for _, vals_y in all_points),
+                    max(np.max(vals_y) for _, vals_y in all_points))
 
         gh.paintXGrid()
         gh.paintYGrid()
@@ -128,18 +185,17 @@ class Scatter(widgets.MouseHelperWidget):
         ph.painter.setClipRect(gh.graph_area)
         ph.painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
         dot_size = max(1.5, 2 * ph.scale)
-        for colors, vals_x, vals, _ in data:
-            vals_x = gh.x_axis.calc(vals_x).data
-            for color, vals_y in zip(colors[::-1], vals[::-1]):
-                if vals_y is None: continue
+        for colors, lap_points in data:
+            for color, points in zip(colors[::-1], lap_points[::-1]):
+                if points is None: continue
                 pen = QtGui.QPen(color)
                 pen.setWidth(1)
                 ph.painter.setPen(pen)
                 ph.painter.setBrush(QtGui.QBrush(
                     QtGui.QColor(color.red(), color.green(), color.blue(), 128)))
 
-                vals_y = gh.y_axis.calc(vals_y).data
-                for x, y in zip(vals_x, vals_y):
+                for x, y in zip(gh.x_axis.calc(points[0]).tolist(),
+                                gh.y_axis.calc(points[1]).tolist()):
                     ph.painter.drawEllipse(QPointF(x, y), dot_size, dot_size)
         ph.painter.restore()
 
@@ -147,7 +203,7 @@ class Scatter(widgets.MouseHelperWidget):
         ph.painter.save()
         ph.painter.setClipRect(gh.graph_area)
         cursor_width = 6 * ph.scale
-        for colors, _, _, vals in data:
+        for colors, vals in cursors:
             val_x = gh.x_axis.calc(vals[0])
             for color, val_y in zip(colors[::-1], vals[1:][::-1]):
                 if val_y is None: continue
@@ -173,8 +229,8 @@ class Scatter(widgets.MouseHelperWidget):
         x_label = f"{ch_x} [{x_units}]" if x_units else ch_x
         axis_space = 16 * ph.scale
         val_space = 40 * ph.scale
-        nref = 2 if alt_data else 1
-        if alt_data:
+        nref = 2 if alt_vals else 1
+        if alt_vals:
             val_space += 8 * ph.scale
         rect = ph.painter.drawText(
             int(gh.graph_area.left()), int(gh.graph_area.bottom() + axis_space),
@@ -182,19 +238,19 @@ class Scatter(widgets.MouseHelperWidget):
             int(axis_space),
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
             x_label)
-        if ref_data:
+        if ref_vals:
             ph.painter.drawText(rect.right() + 10 * ph.scale,
                                 int(gh.graph_area.bottom() + axis_space),
                                 int(gh.graph_area.width()), int(axis_space),
                                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
-                                '%s%.*f' % ('\u278a ' if alt_data else '',
-                                            cds[0].dec_pts, ref_data[3][0]))
-        if alt_data:
+                                '%s%.*f' % ('\u278a ' if alt_vals else '',
+                                            cds[0].dec_pts, ref_vals[0]))
+        if alt_vals:
             ph.painter.drawText(rect.right() + 10 * ph.scale + val_space,
                                 int(gh.graph_area.bottom() + axis_space),
                                 int(gh.graph_area.width()), int(axis_space),
                                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
-                                '\u278b %.*f' % (cds[0].dec_pts, alt_data[3][0]))
+                                '\u278b %.*f' % (cds[0].dec_pts, alt_vals[0]))
 
 
         # Y axis legend
@@ -241,21 +297,22 @@ class Scatter(widgets.MouseHelperWidget):
                                 self.channel_name_width, fontMetrics.height(),
                                 Qt.AlignTop | Qt.AlignLeft | Qt.TextSingleLine,
                                 name)
-            if ref_data and ref_data[3][idx+1] is not None:
+            if ref_vals and ref_vals[idx+1] is not None:
                 ph.painter.drawText(start_x + self.channel_ind_width + self.channel_name_width, y,
                                     self.channel_value_width, fontMetrics.height(),
                                     Qt.AlignTop | Qt.AlignLeft | Qt.TextSingleLine,
-                                    '%.*f' % (cd.dec_pts, ref_data[3][idx+1]))
+                                    '%.*f' % (cd.dec_pts, ref_vals[idx+1]))
 
-            if alt_data and alt_data[3][idx+1] is not None:
+            if alt_vals and alt_vals[idx+1] is not None:
                 ph.painter.setPen(pen2)
                 ph.painter.drawText(start_x + self.channel_ind_width
                                     + self.channel_name_width + self.channel_value_width,
                                     y, self.channel_value_width, fontMetrics.height(),
                                     Qt.AlignTop | Qt.AlignLeft | Qt.TextSingleLine,
-                                    '%.*f' % (cd.dec_pts, alt_data[3][idx+1]))
+                                    '%.*f' % (cd.dec_pts, alt_vals[idx+1]))
 
         # Graph frame and axis
         gh.paintGraphFrame()
         gh.paintXAxis()
         gh.paintYAxis()
+        self._paint_note(ph, gh, data, total)
