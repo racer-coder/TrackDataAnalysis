@@ -15,9 +15,13 @@ from . import widgets
 class ChannelGroupsWidget(graphsettings.GraphSettingsWidget):
     """Base class for components with side by side graphs, which share the Y axis."""
 
+    LEGEND_LABEL = 'Show legend'
+
     def __init__(self, data_view, state=None):
         super().__init__(data_view, state)
         self.channel_groups = [] # channels in each graph, from left to right
+        # The legend is the list of channels on top of each graph
+        self.show_legend = bool(state.get('show_legend', True)) if state else True
         self.graph_mouse_helpers = []
         self.addMouseHelperTop(self.graph_mouse_helpers)
         self.channel_mouse_helpers = [] # takes priority over graph_mouse_helpers
@@ -134,13 +138,14 @@ class ChannelGroupsWidget(graphsettings.GraphSettingsWidget):
     def _insert_indicator(self, ph, gh, y):
         return QRectF(gh.graph_area.left(), y - 2 * ph.scale, gh.graph_area.width(), 4 * ph.scale)
 
-    def _add_drop_zones(self, ph, gh, cell, legend_box, graph_idx):
+    def _add_drop_zones(self, ph, gh, cell, legend_box, graph_idx): # legend_box is None if hidden
         """Dropping near the sides of a graph makes a new graph there, otherwise joins this one."""
         area = gh.graph_area
         side = area.width() / 4
         left = QRectF(area.left(), area.top(), side, area.height())
         right = QRectF(area.right() - side, area.top(), side, area.height())
-        join = self._insert_indicator(ph, gh, min(legend_box.bottom(), area.bottom()))
+        join = self._insert_indicator(ph, gh, min(legend_box.bottom(), area.bottom())
+                                      if legend_box else area.top())
         for x1, x2, target, indicator in (
                 (cell.left(), left.right(), (graph_idx, None), left),
                 (left.right(), right.left(),

@@ -60,6 +60,7 @@ class Histogram(channelgroups.ChannelGroupsWidget):
         self._add_choice_menu('Y axis units', 'y_units', self._unit_labels())
         self._add_switch_action('Y axis scale', 'auto_scale', self.SCALE_CHOICES)
         self._add_switch_action('style', 'use_lines', self.LINES_CHOICES)
+        self._add_check_action(self.LEGEND_LABEL, 'show_legend')
         self.cumulative = QtGui.QAction('Show cumulative total', self)
         self.cumulative.setCheckable(True)
         self.cumulative.setChecked(bool(state and state.get('cumulative', False)))
@@ -81,6 +82,7 @@ class Histogram(channelgroups.ChannelGroupsWidget):
             'data_range': self.data_range,
             'auto_scale': self.auto_scale,
             'use_lines': self.use_lines,
+            'show_legend': self.show_legend,
             'cumulative': self.cumulative.isChecked(),
         }
 
@@ -106,6 +108,9 @@ class Histogram(channelgroups.ChannelGroupsWidget):
 
         box = dia.add_box('Appearance')
         get_lines = dia.add_radios(box, 'Style', self.LINES_CHOICES, self.use_lines, 2)
+        legend_check = QCheckBox(self.LEGEND_LABEL)
+        legend_check.setChecked(self.show_legend)
+        box.addRow(legend_check)
         cumulative_check = QCheckBox(self.cumulative.text())
         cumulative_check.setChecked(self.cumulative.isChecked())
         box.addRow(cumulative_check)
@@ -119,18 +124,20 @@ class Histogram(channelgroups.ChannelGroupsWidget):
             self.y_units = get_units()
             self.auto_scale = get_scale()
             self.use_lines = get_lines()
+            self.show_legend = legend_check.isChecked()
             self.cumulative.setChecked(cumulative_check.isChecked())
             self._settings_changed()
 
         bins_spin.valueChanged.connect(apply)
+        legend_check.toggled.connect(apply)
         cumulative_check.toggled.connect(apply)
 
         old_settings = (self.num_bins, self.data_range, self.y_units, self.auto_scale,
-                        self.use_lines)
+                        self.use_lines, self.show_legend)
         old_cumulative = self.cumulative.isChecked()
         if not dia.exec():
             (self.num_bins, self.data_range, self.y_units, self.auto_scale,
-             self.use_lines) = old_settings
+             self.use_lines, self.show_legend) = old_settings
             self.cumulative.setChecked(old_cumulative)
             self._settings_changed()
 
@@ -389,7 +396,7 @@ class Histogram(channelgroups.ChannelGroupsWidget):
             self._paint_graph(ph, gh, histograms, graph_idx)
             if graph_idx == 0 and any(histograms):
                 gh.paintYAxis()
-            legend_box = self._paint_legend(ph, gh, graph_idx)
+            legend_box = self._paint_legend(ph, gh, graph_idx) if self.show_legend else None
             gh.paintGraphFrame()
             self._paint_note(ph, gh, datasets[graph_idx], graph_idx)
             self._add_drop_zones(ph, gh, cell, legend_box, graph_idx)

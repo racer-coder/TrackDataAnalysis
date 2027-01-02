@@ -49,6 +49,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
         self._add_properties_action(self.edit_properties)
         self._add_choice_menu('Data range', 'data_range', self.DATA_RANGES)
+        self._add_check_action(self.LEGEND_LABEL, 'show_legend')
         self._add_check_action(self.FIT_LABEL, 'show_fit')
         self._settings_changed()
         data_view.values_change.connect(self.update)
@@ -61,6 +62,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
             'channels': self.channel_groups,
             'data_range': self.data_range,
             'num_samples': self.num_samples,
+            'show_legend': self.show_legend,
             'show_fit': self.show_fit,
         }
 
@@ -110,6 +112,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
             # Round to the nearest 100, for a tidier label
             self.num_samples = 100 * round(self.MIN_SAMPLES / 100
                                            * ratio ** (slider.value() / steps))
+            self.show_legend = legend_check.isChecked()
             self.show_fit = fit_check.isChecked()
             samples_label.setText(f"{self.num_samples:,}")
             self._settings_changed()
@@ -135,15 +138,21 @@ class Scatter(channelgroups.ChannelGroupsWidget):
         row.addWidget(samples_label)
         box.addRow('Dots (approximate)', row)
 
+        appearance_box = dia.add_box('Appearance')
+        legend_check = QCheckBox(self.LEGEND_LABEL)
+        legend_check.setChecked(self.show_legend)
+        legend_check.toggled.connect(apply)
+        appearance_box.addRow(legend_check)
         fit_check = QCheckBox(self.FIT_LABEL)
         fit_check.setChecked(self.show_fit)
         fit_check.toggled.connect(apply)
-        dia.add_box('Appearance').addRow(fit_check)
+        appearance_box.addRow(fit_check)
         dia.add_buttons()
 
-        old_settings = (self.data_range, self.num_samples, self.show_fit)
+        old_settings = (self.data_range, self.num_samples, self.show_legend, self.show_fit)
         if not dia.exec():
-            self.data_range, self.num_samples, self.show_fit = old_settings
+            (self.data_range, self.num_samples, self.show_legend,
+             self.show_fit) = old_settings
             self._settings_changed()
 
     def _datasets(self, channel_list): # X channel, followed by the Y channels
@@ -453,7 +462,8 @@ class Scatter(channelgroups.ChannelGroupsWidget):
             else:
                 self._paint_message(ph, gh, gh.graph_area, "No data in this range"
                                     if self.x_channel else "Add a channel for the X axis")
-            legend_box = self._paint_legend(ph, gh, graph_idx, bool(all_points))
+            legend_box = (self._paint_legend(ph, gh, graph_idx, bool(all_points))
+                          if self.show_legend else None)
             gh.paintGraphFrame()
             if all_points:
                 self._paint_x_axis(ph, gh, graph_idx)
