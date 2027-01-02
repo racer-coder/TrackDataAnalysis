@@ -11,6 +11,7 @@ import numpy as np
 
 from PySide6 import QtGui
 from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider
 
 from . import channelgroups
 from . import channels
@@ -25,12 +26,15 @@ class Scatter(channelgroups.ChannelGroupsWidget):
 
     # Roughly how many samples to plot from each selected lap, or from each log's whole session if
     # that's the data range.  Anything with at least twice as many is thinned out.
-    MAX_SAMPLES = 10000
+    # Each panel has its own setting, within this range.
+    MIN_SAMPLES = 1000
+    MAX_SAMPLES = 10000 # also the default
 
     X_AXIS = -1 # used in place of a graph index, for dragging and dropping the X channel
 
     def __init__(self, data_view, state=None):
         super().__init__(data_view, state)
+        self.num_samples = state.get('num_samples', self.MAX_SAMPLES) if state else self.MAX_SAMPLES
         self.x_channel = state.get('x_channel') if state else None
         groups = state.get('channels', []) if state else []
         if groups and isinstance(groups[0], str):
@@ -52,6 +56,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
             'x_channel': self.x_channel,
             'channels': self.channel_groups,
             'data_range': self.data_range,
+            'num_samples': self.num_samples,
         }
 
     def channels(self):
@@ -96,16 +101,39 @@ class Scatter(channelgroups.ChannelGroupsWidget):
     def edit_properties(self):
         # Apply changes as they are made, and put the old settings back on cancel.
         def apply():
-            self._change_setting('data_range', get_range())
+            self.data_range = get_range()
+            # Round to the nearest 100, for a tidier label
+            self.num_samples = 100 * round(self.MIN_SAMPLES / 100
+                                           * ratio ** (slider.value() / steps))
+            samples_label.setText(f"{self.num_samples:,}")
+            self._settings_changed()
 
         dia = graphsettings.PropertiesDialog('XY Scatter properties', apply)
-        get_range = dia.add_radios(dia.add_box('Data'), 'Range', self.DATA_RANGES,
-                                   self.data_range, 1)
+        box = dia.add_box('Data')
+        get_range = dia.add_radios(box, 'Range', self.DATA_RANGES, self.data_range, 1)
+
+        # Logarithmic scale
+        steps = 20
+        ratio = self.MAX_SAMPLES / self.MIN_SAMPLES
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, steps)
+        slider.setPageStep(steps // 4)
+        slider.setMinimumWidth(150)
+        slider.setValue(round(steps * math.log(self.num_samples / self.MIN_SAMPLES, ratio)))
+        slider.valueChanged.connect(apply)
+        samples_label = QLabel(f"{self.num_samples:,}")
+        samples_label.setMinimumWidth(
+            samples_label.fontMetrics().horizontalAdvance(f"{self.MAX_SAMPLES:,}"))
+        row = QHBoxLayout()
+        row.addWidget(slider)
+        row.addWidget(samples_label)
+        box.addRow('Dots (approximate)', row)
         dia.add_buttons()
 
-        old_range = self.data_range
+        old_settings = (self.data_range, self.num_samples)
         if not dia.exec():
-            self._change_setting('data_range', old_range)
+            self.data_range, self.num_samples = old_settings
+            self._settings_changed()
 
     def _datasets(self, channel_list): # X channel, followed by the Y channels
         """Returns ([(Y channel colors, [(X values, Y values) or None per Y channel])], # samples).
@@ -124,7 +152,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
 
             vals_x = np.asarray(cds[0].values[start_idx:end_idx])
             total += np.count_nonzero(np.isfinite(vals_x))
-            step = max(1, len(vals_x) // self.MAX_SAMPLES)
+            step = max(1, len(vals_x) // self.num_samples)
             vals_x = vals_x[::step]
             timecodes = np.asarray(cds[0].timecodes[start_idx:end_idx])[::step]
 
