@@ -11,7 +11,7 @@ import numpy as np
 
 from PySide6 import QtGui
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QSlider
 
 from . import channelgroups
 from . import channels
@@ -30,11 +30,14 @@ class Scatter(channelgroups.ChannelGroupsWidget):
     MIN_SAMPLES = 1000
     MAX_SAMPLES = 10000 # also the default
 
+    FIT_LABEL = 'Show best linear fit'
+
     X_AXIS = -1 # used in place of a graph index, for dragging and dropping the X channel
 
     def __init__(self, data_view, state=None):
         super().__init__(data_view, state)
         self.num_samples = state.get('num_samples', self.MAX_SAMPLES) if state else self.MAX_SAMPLES
+        self.show_fit = bool(state and state.get('show_fit', False))
         self.x_channel = state.get('x_channel') if state else None
         groups = state.get('channels', []) if state else []
         if groups and isinstance(groups[0], str):
@@ -46,6 +49,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
         self._add_properties_action(self.edit_properties)
         self._add_choice_menu('Data range', 'data_range', self.DATA_RANGES)
+        self._add_check_action(self.FIT_LABEL, 'show_fit')
         self._settings_changed()
         data_view.values_change.connect(self.update)
 
@@ -57,6 +61,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
             'channels': self.channel_groups,
             'data_range': self.data_range,
             'num_samples': self.num_samples,
+            'show_fit': self.show_fit,
         }
 
     def channels(self):
@@ -105,6 +110,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
             # Round to the nearest 100, for a tidier label
             self.num_samples = 100 * round(self.MIN_SAMPLES / 100
                                            * ratio ** (slider.value() / steps))
+            self.show_fit = fit_check.isChecked()
             samples_label.setText(f"{self.num_samples:,}")
             self._settings_changed()
 
@@ -128,17 +134,23 @@ class Scatter(channelgroups.ChannelGroupsWidget):
         row.addWidget(slider)
         row.addWidget(samples_label)
         box.addRow('Dots (approximate)', row)
+
+        fit_check = QCheckBox(self.FIT_LABEL)
+        fit_check.setChecked(self.show_fit)
+        fit_check.toggled.connect(apply)
+        dia.add_box('Appearance').addRow(fit_check)
         dia.add_buttons()
 
-        old_settings = (self.data_range, self.num_samples)
+        old_settings = (self.data_range, self.num_samples, self.show_fit)
         if not dia.exec():
-            self.data_range, self.num_samples = old_settings
+            self.data_range, self.num_samples, self.show_fit = old_settings
             self._settings_changed()
 
     def _datasets(self, channel_list): # X channel, followed by the Y channels
-        """Returns ([(Y channel colors, [(X values, Y values) or None per Y channel])], # samples).
+        """Returns ([(Y channel colors, points, fits) for each lap], # samples).
 
-        Without any valid points, a Y channel has None instead of the values."""
+        points has (X values, Y values) for each Y channel, or None if there aren't any.
+        fits has the best fit line for each Y channel (see _fit_line), if enabled."""
         data = []
         total = 0
         # Traverse laps in reverse order so main lap is on top
@@ -167,8 +179,32 @@ class Scatter(channelgroups.ChannelGroupsWidget):
                 if np.any(selector):
                     points[-1] = (vals_x[selector], vals_y[selector])
             data.append(([color if idx != 1 else channels.colors[cd.color] for cd in cds[1:]],
-                         points))
+                         points,
+                         [self._fit_line(cds[0], cd, start_idx, end_idx) for cd in cds[1:]]
+                         if self.show_fit else []))
         return data, total
+
+    @staticmethod
+    def _fit_line(x_data, y_data, start_idx, end_idx):
+        """Returns the end points of the least squares fit of Y to all the X samples in the range.
+
+        They are ((x1, y1), (x2, y2)), or None if there's no such line."""
+        if len(y_data.values) == 0:
+            return None
+        vals_x = np.asarray(x_data.values[start_idx:end_idx], dtype=np.float64)
+        vals_y = np.interp(x_data.timecodes[start_idx:end_idx],
+                           y_data.timecodes, y_data.values)
+        selector = np.isfinite(vals_x) & np.isfinite(vals_y)
+        vals_x = vals_x[selector]
+        vals_y = vals_y[selector]
+        if len(vals_x) == 0 or np.min(vals_x) == np.max(vals_x):
+            return None
+        mean_x = np.mean(vals_x)
+        mean_y = np.mean(vals_y)
+        delta_x = vals_x - mean_x
+        slope = np.dot(delta_x, vals_y - mean_y) / np.dot(delta_x, delta_x)
+        return tuple((float(x), float(mean_y + slope * (x - mean_x)))
+                     for x in (np.min(vals_x), np.max(vals_x)))
 
     def _cursor_values(self, lap, channel_list):
         """Returns the value of each channel at the cursor, or None where there isn't any."""
@@ -184,7 +220,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
     def _paint_note(self, ph, gh, data, total, graph_idx):
         """Show the sample count above a graph, and for the first graph also the data range."""
         # Count samples for the first Y channel, across all of its laps
-        shown = sum(len(points[0][0]) for _, points in data if points[0])
+        shown = sum(len(points[0][0]) for _, points, _ in data if points[0])
         note = f"{total:,} samples" if shown == total else f"{shown:,} of {total:,} samples"
         if graph_idx == 0:
             note = f"{self.DATA_RANGES[self.data_range]}: {note}"
@@ -198,7 +234,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
         ph.painter.save()
         ph.painter.setClipRect(gh.graph_area)
         dot_size = max(1.5, 2 * ph.scale)
-        for colors, lap_points in data:
+        for colors, lap_points, _ in data:
             for color, points in zip(colors[::-1], lap_points[::-1]):
                 if points is None: continue
                 pen = QtGui.QPen(color)
@@ -207,6 +243,22 @@ class Scatter(channelgroups.ChannelGroupsWidget):
                     QtGui.QColor(color.red(), color.green(), color.blue(), 128))
                 graphhelper.paintDots(ph.painter, gh.x_axis.calc(points[0]),
                                       gh.y_axis.calc(points[1]), dot_size, pen, brush)
+        ph.painter.restore()
+
+    def _paint_fits(self, ph, gh, data):
+        ph.painter.save()
+        ph.painter.setClipRect(gh.graph_area)
+        ph.painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        for colors, _, fits in data:
+            for color, fit in list(zip(colors, fits))[::-1]: # first channel on top
+                if fit is None: continue
+                ends = [QPointF(gh.x_axis.calc(x), gh.y_axis.calc(y)) for x, y in fit]
+                # Outline the line, since the dots behind it have the same color
+                for pen_color, width in ((Qt.GlobalColor.black, 4), (color, 1.5)):
+                    pen = QtGui.QPen(pen_color)
+                    pen.setWidthF(width * ph.scale)
+                    ph.painter.setPen(pen)
+                    ph.painter.drawLine(*ends)
         ph.painter.restore()
 
     def _paint_cursors(self, ph, gh, channel_list):
@@ -379,7 +431,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
         # All the graphs have the same axes, so gather everything before painting.
         datasets = [self._datasets([self.x_channel] + grp) if self.x_channel else ([], 0)
                     for grp in self.channel_groups]
-        all_points = [points for data, _ in datasets for _, lap_points in data
+        all_points = [points for data, _ in datasets for _, lap_points, _ in data
                       for points in lap_points if points]
         if all_points:
             x_range = (min(np.min(vals_x) for vals_x, _ in all_points),
@@ -396,6 +448,7 @@ class Scatter(channelgroups.ChannelGroupsWidget):
                 gh.paintXGrid()
                 gh.paintYGrid()
                 self._paint_dots(ph, gh, datasets[graph_idx][0])
+                self._paint_fits(ph, gh, datasets[graph_idx][0])
                 self._paint_cursors(ph, gh, [self.x_channel] + self.channel_groups[graph_idx])
             else:
                 self._paint_message(ph, gh, gh.graph_area, "No data in this range"

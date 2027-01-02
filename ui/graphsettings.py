@@ -77,6 +77,14 @@ class GraphSettingsWidget(widgets.MouseHelperWidget):
         self.menu_updaters.append(
             lambda: action.setText(f'Change {title} to {choices[not getattr(self, attr)]}'))
 
+    def _add_check_action(self, title, attr):
+        """Add a context menu checkbox for an on/off setting."""
+        action = QtGui.QAction(title, self)
+        action.setCheckable(True)
+        action.triggered.connect(lambda checked: self._change_setting(attr, checked))
+        self.addAction(action)
+        self.menu_updaters.append(lambda: action.setChecked(getattr(self, attr)))
+
     def _time_range(self, lap):
         """Returns the (start, end) session time to include for the lap."""
         if self.data_range == 'session':
