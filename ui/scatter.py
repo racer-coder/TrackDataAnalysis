@@ -30,6 +30,8 @@ class Scatter(channelgroups.ChannelGroupsWidget):
     MIN_SAMPLES = 1000
     MAX_SAMPLES = 10000 # also the default
 
+    Y_AXIS_SIZE = .72 # one line of text (14 pixels) less, since the axis has no title
+
     FIT_LABEL = 'Show best linear fit'
 
     X_AXIS = -1 # used in place of a graph index, for dragging and dropping the X channel

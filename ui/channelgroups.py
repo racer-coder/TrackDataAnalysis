@@ -16,6 +16,7 @@ class ChannelGroupsWidget(graphsettings.GraphSettingsWidget):
     """Base class for components with side by side graphs, which share the Y axis."""
 
     LEGEND_LABEL = 'Show legend'
+    Y_AXIS_SIZE = 1 # width of the area left of the first graph, in units of 50 pixels
 
     def __init__(self, data_view, state=None):
         super().__init__(data_view, state)
@@ -108,7 +109,7 @@ class ChannelGroupsWidget(graphsettings.GraphSettingsWidget):
     def _graph_cells(self, ph, top):
         """Returns [(QRectF, size of the area left of the graph, in units of 50 pixels)]."""
         # The first graph has the Y axis, the others just have a small gap.
-        label_sizes = [1] + [.2] * (len(self.channel_groups) - 1)
+        label_sizes = [self.Y_AXIS_SIZE] + [.2] * (len(self.channel_groups) - 1)
         graph_width = max(20 * ph.scale, # too narrow to be useful, but still has a valid axis
                           (ph.size.width() - sum(label_sizes) * 50 * ph.scale) / len(label_sizes))
         cells = []
