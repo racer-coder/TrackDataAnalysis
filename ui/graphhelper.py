@@ -6,12 +6,14 @@ import math
 
 import numpy as np
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QPainter,
     QPen,
+    QPixmap,
 )
 
 from . import widgets
@@ -62,6 +64,35 @@ def makeAxisGrid(ph, min_val, max_val, pixel_base, pixel_range, tick_factor, zer
         min_val, max_val,
         roundUpHumanNumber(ph.scale * tick_factor / abs(pixel_per_val)),
         pixel_per_val, pixel_base, zero_val)
+
+def paintDots(painter, xs, ys, radius, pen, brush):
+    """Draw a circle at each of the (finite) pixel positions in the xs and ys arrays.
+
+    Much faster than calling drawEllipse for each one, since it draws the circle once and then
+    copies it.  There are several copies, to position the dots more precisely than whole pixels."""
+    shift = 2 # log2 of the number of positions per pixel, in each direction
+    steps = 1 << shift
+    mask = steps - 1
+    center = math.ceil(radius + pen.widthF() / 2) + 1
+    dots = []
+    for idx in range(steps * steps):
+        pixmap = QPixmap(2 * center + 1, 2 * center + 1)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        dot_painter = QPainter(pixmap)
+        dot_painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        dot_painter.setPen(pen)
+        dot_painter.setBrush(brush)
+        dot_painter.drawEllipse(QPointF(center + (idx & mask) / steps,
+                                        center + (idx >> shift) / steps),
+                                radius, radius)
+        dot_painter.end()
+        dots.append(pixmap)
+
+    xs = np.rint(np.asarray(xs) * steps).astype(np.int32)
+    ys = np.rint(np.asarray(ys) * steps).astype(np.int32)
+    for x, y, idx in zip(((xs >> shift) - center).data, ((ys >> shift) - center).data,
+                         (((ys & mask) << shift) | (xs & mask)).data):
+        painter.drawPixmap(x, y, dots[idx])
 
 class GraphHelper:
     def __init__(self, widget, ph):

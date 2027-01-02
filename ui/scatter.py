@@ -169,20 +169,16 @@ class Scatter(channelgroups.ChannelGroupsWidget):
     def _paint_dots(self, ph, gh, data):
         ph.painter.save()
         ph.painter.setClipRect(gh.graph_area)
-        ph.painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
         dot_size = max(1.5, 2 * ph.scale)
         for colors, lap_points in data:
             for color, points in zip(colors[::-1], lap_points[::-1]):
                 if points is None: continue
                 pen = QtGui.QPen(color)
                 pen.setWidth(1)
-                ph.painter.setPen(pen)
-                ph.painter.setBrush(QtGui.QBrush(
-                    QtGui.QColor(color.red(), color.green(), color.blue(), 128)))
-
-                for x, y in zip(gh.x_axis.calc(points[0]).tolist(),
-                                gh.y_axis.calc(points[1]).tolist()):
-                    ph.painter.drawEllipse(QPointF(x, y), dot_size, dot_size)
+                brush = QtGui.QBrush(
+                    QtGui.QColor(color.red(), color.green(), color.blue(), 128))
+                graphhelper.paintDots(ph.painter, gh.x_axis.calc(points[0]),
+                                      gh.y_axis.calc(points[1]), dot_size, pen, brush)
         ph.painter.restore()
 
     def _paint_cursors(self, ph, gh, channel_list):
